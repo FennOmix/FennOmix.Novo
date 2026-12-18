@@ -2,6 +2,7 @@
 # Omitted fields use defaults from foxnovo.model.config.ModelConfig.
 
 # Runtime
+fragmentation_type: HCD  # EXD preserves distinct I/L tokens.
 device: cuda
 cpu_threads: 3
 cpu_process: 8

@@ -37,8 +37,12 @@ class FoxNovoNARModel(torch.nn.Module):
         weight_max: float = 1.5,
         precursor_mass_tol: int = 2,
         precursor_mass_ppm: int = 20,  # ppm
+        fragmentation_type: str = "HCD",
     ):
         super().__init__()
+        if fragmentation_type not in ("HCD", "EXD"):
+            raise ValueError("fragmentation_type must be HCD or EXD")
+        self.fragmentation_type = fragmentation_type
         self.residues = residues
         self.top_k = top_k
         self.top_k_output = top_k_output
@@ -123,7 +127,7 @@ class FoxNovoNARModel(torch.nn.Module):
             total += 1
             if valid_mask[i] == 0:
                 continue
-            truth_clean = truth_seq.strip().replace("I", "L")
+            truth_clean = self._normalize_sequence(truth_seq.strip())
             if "$" in truth_clean:
                 truth_clean = truth_clean.split("$")[0]
             pred_list = dp_predict_seq[i]
@@ -131,7 +135,7 @@ class FoxNovoNARModel(torch.nn.Module):
             for seq in pred_list:
                 if not seq:
                     continue
-                seq_clean = seq.replace("I", "L").strip()
+                seq_clean = self._normalize_sequence(seq.strip())
                 if "$" in seq_clean:
                     seq_clean = seq_clean.split("$")[0]
                 if seq_clean:
@@ -139,6 +143,9 @@ class FoxNovoNARModel(torch.nn.Module):
             if truth_clean in pred_clean_list:
                 correct += 1
         return correct / total if total > 0 else 0.0
+
+    def _normalize_sequence(self, sequence: str) -> str:
+        return sequence if self.fragmentation_type == "EXD" else sequence.replace("I", "L")
 
     def tokenize(self, sequence, partial=False):
         """Transform a peptide sequence into tokens
@@ -155,7 +162,7 @@ class FoxNovoNARModel(torch.nn.Module):
         """
         if not isinstance(sequence, str):
             return sequence
-        sequence = sequence.replace("I", "L")
+        sequence = self._normalize_sequence(sequence)
         sequence = re.split(r"(?<=.)(?=[A-Z])", sequence)
 
         if not partial:

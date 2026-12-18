@@ -25,17 +25,15 @@ def calculate_score_numba(
     frag_stop_idxes,
     ppm,
     gamma,
-    is_b_col,
+    series_ids,
+    n_series,
 ):
     n_sequences = len(frag_start_idxes)
     n_frag_types = matched_intensities.shape[1]
     scores = np.zeros(n_sequences, dtype=np.float64)
-    matched_counts = np.zeros(n_sequences, dtype=np.int32)
-    matched_ratios = np.zeros(n_sequences, dtype=np.float64)
-    b_matched_counts = np.zeros(n_sequences, dtype=np.int32)
-    y_matched_counts = np.zeros(n_sequences, dtype=np.int32)
-    b_ratios = np.zeros(n_sequences, dtype=np.float64)
-    y_ratios = np.zeros(n_sequences, dtype=np.float64)
+    # Column 0 counts the union of cleavage positions across all ion series.
+    counts = np.zeros((n_sequences, n_series + 1), dtype=np.int32)
+    ratios = np.zeros_like(counts, dtype=np.float64)
 
     for i in nb.prange(n_sequences):
         start = frag_start_idxes[i]
@@ -47,12 +45,9 @@ def calculate_score_numba(
         if n_frag == 0:
             continue
 
-        row_has_any = np.zeros(n_frag, dtype=np.bool_)
-        row_has_b = np.zeros(n_frag, dtype=np.bool_)
-        row_has_y = np.zeros(n_frag, dtype=np.bool_)
-
         total_score = 0.0
         for row in range(n_frag):
+            hits = 0
             for col in range(n_frag_types):
                 if seq_intensities[row, col] > 0 and np.abs(seq_errs[row, col]) <= ppm:
                     err = seq_errs[row, col]
@@ -61,39 +56,42 @@ def calculate_score_numba(
                     penalty = 1 - (err_ratio**4)
                     total_score += np.log(intensity) * penalty
 
-                    row_has_any[row] = True
-                    if is_b_col[col]:
-                        row_has_b[row] = True
-                    else:
-                        row_has_y[row] = True
+                    hits |= 1 << series_ids[col]
 
-        matched_count = np.sum(row_has_any)
-        b_count = np.sum(row_has_b)
-        y_count = np.sum(row_has_y)
+            if hits:
+                counts[i, 0] += 1
+                for j in range(n_series):
+                    counts[i, j + 1] += (hits >> j) & 1
 
-        matched_ratio = matched_count / n_frag if n_frag > 0 else 0.0
-        b_ratio = b_count / n_frag if n_frag > 0 else 0.0
-        y_ratio = y_count / n_frag if n_frag > 0 else 0.0
+        for j in range(n_series + 1):
+            ratios[i, j] = counts[i, j] / n_frag
+        scores[i] = total_score * ratios[i, 0] ** gamma
 
-        total_score *= matched_ratio**gamma
+    return scores, counts, ratios
 
-        scores[i] = total_score
-        matched_counts[i] = matched_count
-        matched_ratios[i] = matched_ratio
-        b_matched_counts[i] = b_count
-        y_matched_counts[i] = y_count
-        b_ratios[i] = b_ratio
-        y_ratios[i] = y_ratio
 
-    return (
-        scores,
-        matched_counts,
-        matched_ratios,
-        b_matched_counts,
-        y_matched_counts,
-        b_ratios,
-        y_ratios,
-    )
+def _w_assignment(psm, z_mzs, mz, intensity, ppm):
+    """Match terminal w ions against all raw peaks, retaining modification tokens."""
+    labels = []
+    corrected = list(psm.modified_sequence)
+    max_charge = min(2, max(1, int(psm.charge) - 1))
+    for site, match in enumerate(re.finditer("[A-Z]", psm.modified_sequence), 1):
+        if match[0] not in "IL" or site == 1:
+            continue  # A z fragment must start after a backbone cleavage.
+        # AlphaBase z is the radical ion. Row 0 corresponds to a cut after residue 1.
+        z = z_mzs[psm.frag_start_idx + site - 2]
+        sums = {}
+        for aa, loss in (("I", 29.039125160), ("L", 43.054775224)):
+            total = 0.0
+            for charge in range(1, max_charge + 1):
+                target = z[charge - 1] - loss / charge
+                mask = np.abs(mz - target) <= target * ppm * 1e-6
+                total += intensity[mask].max(initial=0.0)
+            sums[aa] = total
+            labels.append(f"{site}_{aa}: {float(total)}")
+        if sums["I"] != sums["L"]:
+            corrected[match.start()] = max(sums, key=sums.get)
+    return ", ".join(labels), "".join(corrected)
 
 
 def filter_mass_match(
@@ -130,6 +128,9 @@ class DenovoSequenceScoring:
             spectrum_df = f.ms_data.spectrum_df.values
             if "charge" not in spectrum_df.columns and "precursor_charge" in spectrum_df.columns:
                 spectrum_df["charge"] = spectrum_df["precursor_charge"]
+            if "scan_num" not in spectrum_df:
+                spectrum_df["scan_num"] = spectrum_df.get("scan_number", spectrum_df["spec_idx"] + 1)
+            spectrum_df["scan_num"] = spectrum_df["scan_num"].astype("Int64")
             self.spectra_df = spectrum_df[
                 [
                     "charge",
@@ -138,6 +139,7 @@ class DenovoSequenceScoring:
                     "precursor_mz",
                     "spec_idx",
                     "ms_level",
+                    "scan_num",
                 ]
             ]
             self.spectra_df = self.spectra_df[self.spectra_df["ms_level"] == 2]
@@ -239,20 +241,23 @@ class DenovoSequenceScoring:
             result.tolist(), index=self.sequences_df.index
         )
 
-    def sequence_spectra_match(self):
-        self.sequences_df["spec_idx"] = self.sequences_df["spec_idx"].astype(str)
-        self.spectra_df["spec_idx"] = self.spectra_df["spec_idx"].astype(str)
+    def sequence_spectra_match(self, fragmentation_type="HCD"):
+        # HDF files may store the same scan index as 123 or 123.0.
+        self.sequences_df["spec_idx"] = pd.to_numeric(self.sequences_df["spec_idx"])
+        self.spectra_df["spec_idx"] = pd.to_numeric(self.spectra_df["spec_idx"])
         self.sequences_df = pd.merge(
             self.sequences_df,
-            self.spectra_df[
-                ["charge", "peak_start_idx", "peak_stop_idx", "precursor_mz", "spec_idx"]
-            ],
+            self.spectra_df.drop(columns="ms_level"),
             on="spec_idx",
             how="inner",
         )
+        if self.sequences_df.empty:
+            raise ValueError("No predicted spec_idx matched the MS2 spectrum table.")
         psm_df = refine_precursor_df(self.sequences_df)
         psm_df["row_idx"] = range(len(psm_df))
         charged_frag_types = ["b_z1", "y_z1", "b_z2", "y_z2"]
+        if fragmentation_type == "EXD":
+            charged_frag_types += ["c_z1", "z_z1", "c_z2", "z_z2"]
         fragment_mz_df = create_fragment_mz_dataframe(psm_df, charged_frag_types)
         self.fragment_mz_df = fragment_mz_df
         psm_df["spec_idx"] = psm_df["spec_idx"].astype(np.int64)
@@ -287,6 +292,24 @@ class DenovoSequenceScoring:
             ppm=True,
             tol=self.ppm,
         )
+
+        if fragmentation_type == "EXD":
+            # Electron transfer reduces the available charge by one.
+            counts = psm_df["frag_stop_idx"] - psm_df["frag_start_idx"]
+            charges = np.repeat(psm_df["charge"].to_numpy(), counts.to_numpy())
+            for col, ion in enumerate(fragment_mz_df.columns):
+                if ion.endswith("_z2"):
+                    limit = 2 if ion.startswith(("c", "z")) else 1
+                    matched_intensities[charges <= limit, col] = 0
+
+            z_mzs = fragment_mz_df[["z_z1", "z_z2"]].to_numpy(dtype=np.float64)
+            assignments = []
+            for psm in psm_df.itertuples():
+                peaks = slice(int(psm.peak_start_idx), int(psm.peak_stop_idx))
+                assignments.append(_w_assignment(
+                    psm, z_mzs, all_spec_mzs[peaks], all_spec_intensities[peaks], self.ppm
+                ))
+            psm_df["w_ion_intensity"], psm_df["w_ion_corrected_sequence"] = zip(*assignments)
 
         self.matched_intensity_df = pd.DataFrame(
             matched_intensities, columns=fragment_mz_df.columns
@@ -323,32 +346,25 @@ class DenovoSequenceScoring:
         frag_stop_idxes = self.sequences_df["frag_stop_idx"].values.astype(np.int64)
 
         cols = self.matched_intensity_df.columns
-        is_b_col = np.array([col.startswith("b") for col in cols], dtype=np.bool_)
-
-        (scores, matched_counts, matched_ratios, b_counts, y_counts, b_ratios, y_ratios) = (
-            calculate_score_numba(
-                matched_intensities,
-                matched_mz_err_ppm,
-                frag_start_idxes,
-                frag_stop_idxes,
-                ppm,
-                gamma,
-                is_b_col,
-            )
+        series = list(dict.fromkeys(col[0] for col in cols))
+        series_ids = np.array([series.index(col[0]) for col in cols])
+        scores, counts, ratios = calculate_score_numba(
+            matched_intensities, matched_mz_err_ppm, frag_start_idxes, frag_stop_idxes,
+            ppm, gamma, series_ids, len(series),
         )
 
-        self.sequences_df["score"] = scores.round(2).astype(np.float64)
-        self.sequences_df["matched_ion_count"] = matched_counts
-        self.sequences_df["matched_ion_ratio"] = matched_ratios.round(2).astype(np.float64)
-        self.sequences_df["b_matched_ion_count"] = b_counts
-        self.sequences_df["y_matched_ion_count"] = y_counts
-        self.sequences_df["b_matched_ion_ratio"] = b_ratios.round(2).astype(np.float64)
-        self.sequences_df["y_matched_ion_ratio"] = y_ratios.round(2).astype(np.float64)
+        self.sequences_df["score"] = scores.round(2)
+        self.sequences_df["matched_ion_count"] = counts[:, 0]
+        self.sequences_df["matched_ion_ratio"] = ratios[:, 0].round(2)
+        for j, ion in enumerate(series, 1):
+            self.sequences_df[f"{ion}_matched_ion_count"] = counts[:, j]
+        for j, ion in enumerate(series, 1):
+            self.sequences_df[f"{ion}_matched_ion_ratio"] = ratios[:, j].round(2)
 
 
-def score_sequence(sequences_df, hdf_path):
+def score_sequence(sequences_df, hdf_path, fragmentation_type="HCD"):
     scoring_module = DenovoSequenceScoring(sequences_df, hdf_path)
-    scoring_module.sequence_spectra_match()
+    scoring_module.sequence_spectra_match(fragmentation_type)
     scoring_module.pGlyco_scoring_numba()
     scoring_module.filter_score_and_mass()
     return scoring_module.sequences_df, scoring_module.filtered_sequences_df

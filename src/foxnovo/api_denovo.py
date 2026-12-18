@@ -53,7 +53,8 @@ class DeNovoAPI:
         ... )
     """
 
-    def __init__(self, model_weights: str | None = None, config_path: str | None = None):
+    def __init__(self, model_weights: str | None = None, config_path: str | None = None,
+                 fragmentation_type: str | None = None):
         """
         Initialize the DeNovo API.
         Args:
@@ -73,6 +74,8 @@ class DeNovoAPI:
         from foxnovo.model.config import load_config
 
         self.config = load_config(config_path)
+        if fragmentation_type is not None:
+            self.config.config.fragmentation_type = fragmentation_type
         self.runner = None
 
     def train(  # noqa: C901
@@ -272,6 +275,7 @@ def predict(
     model_weights: str,
     data_format: str = "hdf5",
     config_path: str | None = None,
+    fragmentation_type: str | None = None,
 ) -> None:
     """
     Quick function to run prediction without creating an API instance.
@@ -287,7 +291,7 @@ def predict(
         ...     model_weights="/models/trained_model.ckpt",
         ... )
     """
-    api = DeNovoAPI(model_weights=model_weights, config_path=config_path)
+    api = DeNovoAPI(model_weights, config_path, fragmentation_type)
     api.predict(predict_folder, output_folder, data_format=data_format)
 
 
@@ -392,13 +396,16 @@ def create_parser() -> argparse.ArgumentParser:
         choices=["hdf5", "hdf", "raw", "mzml", "mgf", "auto"],
         help="Prediction input format (default: hdf5)",
     )
+    for subparser in (train_parser, predict_parser):
+        subparser.add_argument("--fragmentation-type", type=str.upper, choices=["HCD", "EXD"],
+                               help="Fragmentation mode (default: HCD). EXD distinguishes I and L.")
     return parser
 
 
 def cli_train(args: argparse.Namespace) -> int:
     """Handle the train command."""
     try:
-        api = DeNovoAPI(model_weights=args.model_weights, config_path=args.config)
+        api = DeNovoAPI(args.model_weights, args.config, args.fragmentation_type)
         api.train(
             train_folder=args.train_folder,
             val_folder=args.val_folder,
@@ -421,7 +428,7 @@ def cli_train(args: argparse.Namespace) -> int:
 def cli_predict(args: argparse.Namespace) -> int:
     """Handle the predict command."""
     try:
-        api = DeNovoAPI(model_weights=args.model_weights, config_path=args.config)
+        api = DeNovoAPI(args.model_weights, args.config, args.fragmentation_type)
         api.predict(
             predict_folder=args.predict_folder,
             output_folder=args.output_folder,

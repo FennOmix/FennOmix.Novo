@@ -367,6 +367,7 @@ class ModelRunner:
             residues=self.config.residues,
             max_charge=self.config.max_charge,
             precursor_mass_tol=self.config.precursor_mass_tol,
+            fragmentation_type=self.config.fragmentation_type,
             min_length=self.config.min_length,
             train_label_smoothing=self.config.train_label_smoothing,
             warmup_iters=self.config.warmup_iters,
@@ -410,7 +411,7 @@ class ModelRunner:
         all_merged = np.vstack(raw_results)
         columns = ["spec_idx", "modified_sequence", "nar_dp_score", "nar_dp_top"]
         df = pd.DataFrame(all_merged, columns=columns)
-        _, filtered_df = pGlyco_score.score_sequence(df, hdf5_path)
+        _, filtered_df = pGlyco_score.score_sequence(df, hdf5_path, self.config.fragmentation_type)
         return filtered_df
 
 

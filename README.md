@@ -49,13 +49,29 @@ Training expects HDF5 inputs. Prediction defaults to HDF5-only behavior unless y
 
 ## Model Checkpoint
 
-The pretrained model checkpoint for HLA-I immunopeptides is available upon request. Request information is collected solely for tracking usage and demand statistics.<br>
-[Request access to FoxNovo_HLAI_v1.0.ckpt](https://fennomix.lab.westlake.edu.cn/register/)
+The pretrained model checkpoint for HLA-I immunopeptides is available upon request, and another EThcD-adapted checkpoint is also provided. Request information is collected solely for tracking usage and demand statistics.<br>
+
+The EXD checkpoint was obtained through sequential fine-tuning. The model was fine-tuned from the HCD model on ProteomeTools EThcD and ETciD spectra from **PXD021013**. Then it was further fine-tuned on HLA-I EThcD spectra from **PXD064573**
+
+[Request access to FoxNovo_HLAI_HCD_v1.0.ckpt and FoxNovo_HLAI_EXD_v1.0.ckpt](https://fennomix.lab.westlake.edu.cn/register/)
+
+## Fragmentation modes
+
+Both `foxnovo train` and `foxnovo predict` support `--fragmentation-type`.
+
+| Mode | I/L handling | Fragment ions used for scoring |
+| --- | --- | --- |
+| `HCD` (default) | I is normalized to L | b, y |
+| `EXD` | I and L are distinguished | b, y, c, z |
+
+Set `fragmentation_type: EXD` in YAML. The CLI option overrides YAML. Select the corresponding checkpoint with `--model-weights`.
+
 
 ## Training
 
 Training functionality is provided for users who want to train or fine-tune FoxNovo models on custom datasets.
 If `--model-weights` is provided, FoxNovo loads the full checkpoint and fine-tunes all model parameters. If it is omitted, training starts from scratch.
+
 
 ```bash
 foxnovo train \
@@ -80,6 +96,16 @@ foxnovo train \
 foxnovo predict \
   --predict-folder /path/to/predict_hdf5 \
   --model-weights /path/to/model.ckpt \
+  --output-folder /path/to/output_csv
+```
+
+EXD prediction with the HLA-I checkpoint:
+
+```bash
+foxnovo predict \
+  --fragmentation-type EXD \
+  --predict-folder /path/to/predict_hdf5 \
+  --model-weights /path/to/FoxNovo_HLAI_EXD_v1.0.ckpt \
   --output-folder /path/to/output_csv
 ```
 
@@ -167,6 +193,7 @@ The output CSV contains predicted peptide sequences, precursor information, deco
 Prediction writes one CSV per input HDF5 file. The output columns are:
 
 - `spec_idx`
+- `scan_num`
 - `modified_sequence`
 - `nar_dp_score`
 - `nar_dp_top`
@@ -186,6 +213,15 @@ Prediction writes one CSV per input HDF5 file. The output columns are:
 - `b_matched_ion_ratio`
 - `y_matched_ion_ratio`
 
+### EXD-specific output
+
+EXD also reports `c_matched_ion_count`, `z_matched_ion_count`,`c_matched_ion_ratio` and `z_matched_ion_ratio`.
+
+Two additional EXD columns report w-ion evidence for each candidate.
+
+- `w_ion_intensity` lists both hypotheses at each non-N-terminal I/L site (e.g. `6_I: 100.0, 6_L: 200.0`), For z−29 (I) and z−43 (L).
+- `w_ion_corrected_sequence` preserves modifications and selects the stronger hypothesis. Missing w ion evidence and N-terminal residues keep the original assignment based on prediction.
+
 ### Recommended peptide selection and quality control
 
 For each MS2 spectrum, multiple candidate peptide sequences may be generated using DP-decoder. We recommend the following filtering strategy:
@@ -200,7 +236,7 @@ For each MS2 spectrum, multiple candidate peptide sequences may be generated usi
 
 3. **Score and match-ion based filtering using `score` and `matched_ion_ratio`**
 
-   Based on our evaluation, a score cutoff of **30** provides a reliable and balance quality threshold.
+   A score cutoff of **30** was evaluated for HCD data. EXD score thresholds should be assessed separately.
    Higher fragment-ion matching ratios indicate stronger agreement between the predicted peptide sequence and the experimental MS/MS spectrum. Therefore, `matched_ion_ratio` can be used for more stringent quality control.
 
 ## CPU/GPU Note

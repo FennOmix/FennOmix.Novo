@@ -74,6 +74,7 @@ class ModelConfig:
     max_charge: int = 10
     top_k: int = 10
     top_k_output: int = 10
+    fragmentation_type: str = "HCD" # “EXD”
     precursor_mass_tol: int = 2  # Da
     precursor_mass_ppm: int = 20  # ppm
     fragment_mass_ppm: int = 20  # ppm
