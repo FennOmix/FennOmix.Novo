@@ -393,6 +393,7 @@ class ModelRunner:
             dim_intensity=self.config.dim_intensity,
             max_length=self.config.max_length,
             residues=self.config.residues,
+            fragmentation_type=self.config.fragmentation_type,
             max_charge=self.config.max_charge,
             precursor_mass_tol=self.config.precursor_mass_tol,
             min_length=self.config.min_length,
@@ -453,7 +454,7 @@ class ModelRunner:
         all_merged = np.vstack(raw_results)
         columns = ["spec_idx", "modified_sequence", "nar_dp_score", "nar_dp_top"]
         df = pd.DataFrame(all_merged, columns=columns)
-        _, filtered_df = pGlyco_score.score_sequence(df, hdf5_path)
+        _, filtered_df = pGlyco_score.score_sequence(df, hdf5_path, self.config.fragmentation_type)
         return filtered_df
 
 

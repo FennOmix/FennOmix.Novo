@@ -9,6 +9,8 @@ from typing import Any
 import numpy as np
 import torch
 
+from foxnovo.constants import normalize_fragmentation_type
+
 logger = logging.getLogger(__name__)
 
 AA_MASS = {
@@ -116,6 +118,10 @@ class ModelConfig:
     cpu_threads: int | str = "auto"
     cpu_process: int | str = "auto"
     cpu_bucket_size: int = 0  # spectra per sorting window, zero preserves input batching
+    fragmentation_type: str = "HCD"
+
+    def __post_init__(self):
+        self.fragmentation_type = normalize_fragmentation_type(self.fragmentation_type)
 
     def resolved(self) -> "ModelConfig":
         """Resolve per-call defaults without changing the reusable configuration."""

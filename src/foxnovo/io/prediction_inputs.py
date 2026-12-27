@@ -365,6 +365,15 @@ def _normalize_mzml_spectrum_df(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def scan_numbers(df: pd.DataFrame) -> pd.Series:
+    """Prefer native scan numbers, falling back to the original zero-based index."""
+    scans = pd.to_numeric(df["spec_idx"]) + 1
+    for column in ("scan_number", "scan_num"):
+        if column in df:
+            scans = pd.to_numeric(df[column], errors="coerce").fillna(scans)
+    return scans.astype("int64")
+
+
 def _normalize_reader_spectrum_df(reader: Any, source_format: str, source_name: str) -> None:  # noqa: C901
     """
     Normalize reader.spectrum_df before saving AlphaRaw HDF.
@@ -457,6 +466,8 @@ def _normalize_reader_spectrum_df(reader: Any, source_format: str, source_name: 
     if df.empty:
         raise ValueError(f"No spectra with valid peak ranges were found in {source_name}.")
 
+    # Preserve scan identity before AlphaRaw renumbers the filtered spectra.
+    df["scan_num"] = scan_numbers(df)
     reader.spectrum_df = df.reset_index(drop=True)
 
     if hasattr(reader, "remove_unused_peaks"):

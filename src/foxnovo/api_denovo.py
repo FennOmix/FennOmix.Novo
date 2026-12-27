@@ -24,6 +24,8 @@ import warnings
 from dataclasses import replace
 from pathlib import Path
 
+from foxnovo.constants import normalize_fragmentation_type
+
 logger = logging.getLogger(__name__)
 
 
@@ -54,7 +56,12 @@ class DeNovoAPI:
         ... )
     """
 
-    def __init__(self, model_weights: str | None = None, config_path: str | None = None):
+    def __init__(
+        self,
+        model_weights: str | None = None,
+        config_path: str | None = None,
+        fragmentation_type: str | None = None,
+    ):
         """
         Initialize the DeNovo API.
         Args:
@@ -62,6 +69,7 @@ class DeNovoAPI:
                 If None, will initialize model from scratch or use default config.
             config_path (Optional[str]): Path to a YAML config file. If None,
                 built-in ModelConfig defaults are used.
+            fragmentation_type: Override the configured HCD or EThcD mode.
         Examples:
             >>> # Initialize with default configuration
             >>> api = DeNovoAPI()
@@ -74,6 +82,8 @@ class DeNovoAPI:
         from foxnovo.model.config import load_config
 
         self.config = load_config(config_path)
+        if fragmentation_type is not None:
+            self.config.config.fragmentation_type = normalize_fragmentation_type(fragmentation_type)
         self.runner = None
 
     def train(  # noqa: C901
@@ -177,6 +187,7 @@ class DeNovoAPI:
         model_weights: str | None = None,
         data_format: str = "hdf5",
         *,
+        fragmentation_type: str | None = None,
         device: str | None = None,
         use_varlen_flash_attn: bool | None = None,
         use_cuda_dp: bool | None = None,
@@ -198,6 +209,7 @@ class DeNovoAPI:
                 model_weights (Optional[str]): Path to model weights to use for prediction.
                     If None, uses weights provided during initialization.
                 data_format (str): Input format. Default: "hdf5".
+                fragmentation_type: HCD or EThcD for this call only.
             Returns:
                 None
             Raises:
@@ -234,12 +246,11 @@ class DeNovoAPI:
         logger.info("Model weights: %s", weights_to_use)
         logger.info("Input data format: %s", data_format)
         logger.info("=" * 70)
-        logger.info("Output format: spec_idx, modified_sequence, nar_dp_score, nar_dp_top")
-        logger.info("=" * 70)
         from foxnovo.model.config import Config, setup_runtime
         from foxnovo.model.denovo import ModelRunner
 
         options = {
+            "fragmentation_type": fragmentation_type,
             "device": device,
             "use_varlen_flash_attn": use_varlen_flash_attn,
             "use_cuda_dp": use_cuda_dp,
@@ -252,7 +263,9 @@ class DeNovoAPI:
         runtime = Config(config=cfg)
         setup_runtime(runtime)
         runner = ModelRunner(runtime.config, weights_to_use)
-        logger.info("devices=%s", runtime.device_str)
+        logger.info(
+            "Device=%s fragmentation=%s scoring=pGlyco", runtime.device_str, cfg.fragmentation_type
+        )
         runner.predict_batch(predict_folder, output_folder, data_format=data_format)
         logger.info("=" * 70)
         logger.info("PREDICTION COMPLETED SUCCESSFULLY")
@@ -292,6 +305,7 @@ def predict(
     model_weights: str,
     data_format: str = "hdf5",
     config_path: str | None = None,
+    fragmentation_type: str | None = None,
     *,
     device: str | None = None,
     use_varlen_flash_attn: bool | None = None,
@@ -307,6 +321,7 @@ def predict(
         predict_folder (str): Path to prediction data folder.
         output_folder (str): Path to save results.
         model_weights (str): Path to model weights.
+        fragmentation_type: Override the YAML mode with HCD or EThcD.
     Examples:
         >>> from foxnovo.api import predict
         >>> predict(
@@ -320,6 +335,7 @@ def predict(
         predict_folder,
         output_folder,
         data_format=data_format,
+        fragmentation_type=fragmentation_type,
         device=device,
         use_varlen_flash_attn=use_varlen_flash_attn,
         use_cuda_dp=use_cuda_dp,
@@ -448,13 +464,20 @@ def create_parser() -> argparse.ArgumentParser:
         choices=["hdf5", "hdf", "raw", "mzml", "mgf", "auto"],
         help="Prediction input format (default: hdf5)",
     )
+    for subparser in (train_parser, predict_parser):
+        subparser.add_argument(
+            "--fragmentation-type",
+            type=normalize_fragmentation_type,
+            choices=["HCD", "EThcD"],
+            help="Fragmentation mode (default HCD). EThcD also accepts the legacy name EXD.",
+        )
     return parser
 
 
 def cli_train(args: argparse.Namespace) -> int:
     """Handle the train command."""
     try:
-        api = DeNovoAPI(model_weights=args.model_weights, config_path=args.config)
+        api = DeNovoAPI(args.model_weights, args.config, args.fragmentation_type)
         api.train(
             train_folder=args.train_folder,
             val_folder=args.val_folder,
@@ -482,6 +505,7 @@ def cli_predict(args: argparse.Namespace) -> int:
             predict_folder=args.predict_folder,
             output_folder=args.output_folder,
             data_format=args.data_format,
+            fragmentation_type=args.fragmentation_type,
             device=args.device,
             use_varlen_flash_attn=args.use_varlen_flash_attn,
             use_cuda_dp=args.use_cuda_dp,
