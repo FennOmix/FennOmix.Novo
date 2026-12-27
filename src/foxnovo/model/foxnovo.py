@@ -1,3 +1,4 @@
+import logging
 import re
 
 import torch
@@ -8,8 +9,11 @@ from foxnovo.decoders.dp_decoder import DP_Decoder
 from foxnovo.decoders.peptide_decoder import PeptideNARDecoder
 from foxnovo.encoders.spectrum_encoder import SpectrumEncoder
 
+from .flash_varlen import FlashAttentionError
 from .losses import WeightedCrossEntropyLoss
 from .utils import PeptideMass, pep_recall_evaluate
+
+logger = logging.getLogger(__name__)
 
 
 class FoxNovoNARModel(torch.nn.Module):
@@ -37,11 +41,14 @@ class FoxNovoNARModel(torch.nn.Module):
         weight_max: float = 1.5,
         precursor_mass_tol: int = 2,
         precursor_mass_ppm: int = 20,  # ppm
+        use_varlen_flash_attn: bool = True,
+        use_cuda_dp: bool = True,
     ):
         super().__init__()
         self.residues = residues
         self.top_k = top_k
         self.top_k_output = top_k_output
+        self.use_varlen_flash_attn = use_varlen_flash_attn
         self.encoder = SpectrumEncoder(
             dim_model=dim_model,
             n_head=n_head,
@@ -49,6 +56,7 @@ class FoxNovoNARModel(torch.nn.Module):
             n_layers=n_layers,
             dropout=dropout,
             dim_intensity=dim_intensity,
+            use_varlen_flash_attn=use_varlen_flash_attn,
         )
         self.decoder = PeptideNARDecoder(
             dim_model=dim_model,
@@ -59,6 +67,7 @@ class FoxNovoNARModel(torch.nn.Module):
             max_charge=max_charge,
             max_length=max_length,
             num_classes=len(PeptideMass(residues=residues).masses) + 1,
+            use_varlen_flash_attn=use_varlen_flash_attn,
         )
 
         self.softmax = torch.nn.Softmax(2)
@@ -98,6 +107,7 @@ class FoxNovoNARModel(torch.nn.Module):
             max_length=self.max_length,
             mass_tol=self.precursor_mass_tol,
             ppm=self.precursor_mass_ppm,
+            use_cuda_dp=use_cuda_dp,
         )
 
     def calculate_dp_top10_recall(self, pred, truth_sequences, precursors):  # noqa: C901
@@ -174,37 +184,47 @@ class FoxNovoNARModel(torch.nn.Module):
         spec_idx: list[str],
         batch_score: list[float],
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        memories, mem_masks = self.encoder(spectra, precursors=precursors)
-        logits = self.decoder(
-            precursors=precursors, memory=memories, memory_key_padding_mask=mem_masks
-        )
+        logits = self._logits(spectra, precursors)
 
         tokens = [self.tokenize(s) for s in sequences]
-        tokens = [
-            F.pad(token, (0, self.max_length + 1 - len(token)), value=0) for token in tokens
-        ]
+        tokens = [F.pad(token, (0, self.max_length + 1 - len(token)), value=0) for token in tokens]
         tokens = torch.stack(tokens)
         return (logits, tokens.to(logits.device), raw_name, spec_idx, batch_score)
 
-    def forward(
-        self, spectra: torch.Tensor, precursors: torch.Tensor, spec_idx: list[int]
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    def _encode_decode(self, spectra, precursors):
         memories, mem_masks = self.encoder(spectra, precursors=precursors)
-        logits = self.decoder(
+        return self.decoder(
             precursors=precursors, memory=memories, memory_key_padding_mask=mem_masks
         )
-        return logits, spec_idx, precursors
 
-    def predict_step(
+    def _logits(self, spectra, precursors):
+        try:
+            return self._encode_decode(spectra, precursors)
+        except FlashAttentionError as exc:
+            if self.training:
+                raise
+            self.use_varlen_flash_attn = False
+            self.encoder.use_varlen_flash_attn = False
+            self.decoder.use_varlen_flash_attn = False
+            logger.warning("FlashAttention failed (%s). Retrying with PyTorch for this model.", exc)
+        # Release the failed call's traceback before recomputing the entire batch.
+        return self._encode_decode(spectra, precursors)
+
+    def forward(
+        self, spectra: torch.Tensor, precursors: torch.Tensor, spec_idx: list[int]
+    ) -> tuple[torch.Tensor, list[int], torch.Tensor]:
+        return self._logits(spectra, precursors), spec_idx, precursors
+
+    def decode_dp_file(
         self,
-        batch: tuple[torch.Tensor, torch.Tensor, list[str]],
-        *args,
-    ):
-        pred, scan_num, precursors = self.forward(*batch)
-        precursor_masses_np = precursors[:, 0].cpu().numpy()
-
+        logits: torch.Tensor,
+        scan_num,
+        precursors: torch.Tensor,
+    ) -> list[list]:
+        """Decode a batch of logits into ranked predictions grouped by scan."""
+        precursor_masses = precursors[:, 0]
         dp_predict_seq, _, dp_predict_scores, valid_mask = self.dp_decoder.find_top_sequence(
-            logits=pred, precursors_masses=precursor_masses_np
+            logits=logits, precursors_masses=precursor_masses
         )
         final_output = []
         for i in range(len(scan_num)):
@@ -217,8 +237,15 @@ class FoxNovoNARModel(torch.nn.Module):
                 zip(seq_list, score_list, strict=False), start=1
             ):
                 final_output.append([current_scan, seq, round(float(score), 4), rank_idx])
-
         return final_output
+
+    def predict_step(
+        self,
+        batch: tuple[torch.Tensor, torch.Tensor, list[str]],
+        *args,
+    ):
+        pred, scan_num, precursors = self.forward(*batch)
+        return self.decode_dp_file(pred, scan_num, precursors)
 
     def training_step(
         self,

@@ -21,6 +21,7 @@ import argparse
 import logging
 import sys
 import warnings
+from dataclasses import replace
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -175,6 +176,14 @@ class DeNovoAPI:
         output_folder: str,
         model_weights: str | None = None,
         data_format: str = "hdf5",
+        *,
+        device: str | None = None,
+        use_varlen_flash_attn: bool | None = None,
+        use_cuda_dp: bool | None = None,
+        cpu_process: int | str | None = None,
+        cpu_threads: int | str | None = None,
+        cpu_bucket_size: int | None = None,
+        eval_batch_size: int | str | None = None,
     ) -> None:
         """
             Run prediction on MS/MS spectra using the DeNovo model.
@@ -227,12 +236,23 @@ class DeNovoAPI:
         logger.info("=" * 70)
         logger.info("Output format: spec_idx, modified_sequence, nar_dp_score, nar_dp_top")
         logger.info("=" * 70)
-        from foxnovo.model.config import setup_runtime
+        from foxnovo.model.config import Config, setup_runtime
         from foxnovo.model.denovo import ModelRunner
 
-        setup_runtime(self.config)
-        runner = ModelRunner(self.config.config, weights_to_use)  # noqa: F811
-        logger.info("devices=%s", self.config.config.device)
+        options = {
+            "device": device,
+            "use_varlen_flash_attn": use_varlen_flash_attn,
+            "use_cuda_dp": use_cuda_dp,
+            "cpu_process": cpu_process,
+            "cpu_threads": cpu_threads,
+            "cpu_bucket_size": cpu_bucket_size,
+            "eval_batch_size": eval_batch_size,
+        }
+        cfg = replace(self.config.config, **{k: v for k, v in options.items() if v is not None})
+        runtime = Config(config=cfg)
+        setup_runtime(runtime)
+        runner = ModelRunner(runtime.config, weights_to_use)
+        logger.info("devices=%s", runtime.device_str)
         runner.predict_batch(predict_folder, output_folder, data_format=data_format)
         logger.info("=" * 70)
         logger.info("PREDICTION COMPLETED SUCCESSFULLY")
@@ -272,6 +292,14 @@ def predict(
     model_weights: str,
     data_format: str = "hdf5",
     config_path: str | None = None,
+    *,
+    device: str | None = None,
+    use_varlen_flash_attn: bool | None = None,
+    use_cuda_dp: bool | None = None,
+    cpu_process: int | str | None = None,
+    cpu_threads: int | str | None = None,
+    cpu_bucket_size: int | None = None,
+    eval_batch_size: int | str | None = None,
 ) -> None:
     """
     Quick function to run prediction without creating an API instance.
@@ -288,7 +316,22 @@ def predict(
         ... )
     """
     api = DeNovoAPI(model_weights=model_weights, config_path=config_path)
-    api.predict(predict_folder, output_folder, data_format=data_format)
+    api.predict(
+        predict_folder,
+        output_folder,
+        data_format=data_format,
+        device=device,
+        use_varlen_flash_attn=use_varlen_flash_attn,
+        use_cuda_dp=use_cuda_dp,
+        cpu_process=cpu_process,
+        cpu_threads=cpu_threads,
+        cpu_bucket_size=cpu_bucket_size,
+        eval_batch_size=eval_batch_size,
+    )
+
+
+def _auto_or_int(value: str) -> str | int:
+    return "auto" if value == "auto" else int(value)
 
 
 def create_parser() -> argparse.ArgumentParser:
@@ -364,6 +407,19 @@ def create_parser() -> argparse.ArgumentParser:
     )
     # ==================== PREDICT COMMAND ====================
     predict_parser = subparsers.add_parser("predict", help="Run prediction on MS/MS spectra")
+    predict_parser.add_argument("--device", help="auto, cpu, mps, cuda or cuda:N")
+    predict_parser.add_argument(
+        "--varlen-flash-attn", dest="use_varlen_flash_attn", action=argparse.BooleanOptionalAction
+    )
+    predict_parser.add_argument(
+        "--cuda-dp", dest="use_cuda_dp", action=argparse.BooleanOptionalAction
+    )
+    predict_parser.add_argument("--cpu-process", type=_auto_or_int)
+    predict_parser.add_argument("--cpu-threads", type=_auto_or_int)
+    predict_parser.add_argument(
+        "--cpu-bucket-size", type=int, help="Sort CPU spectra in bounded windows"
+    )
+    predict_parser.add_argument("--eval-batch-size", type=_auto_or_int)
     predict_parser.add_argument(
         "--predict-folder",
         required=True,
@@ -426,6 +482,13 @@ def cli_predict(args: argparse.Namespace) -> int:
             predict_folder=args.predict_folder,
             output_folder=args.output_folder,
             data_format=args.data_format,
+            device=args.device,
+            use_varlen_flash_attn=args.use_varlen_flash_attn,
+            use_cuda_dp=args.use_cuda_dp,
+            cpu_process=args.cpu_process,
+            cpu_threads=args.cpu_threads,
+            cpu_bucket_size=args.cpu_bucket_size,
+            eval_batch_size=args.eval_batch_size,
         )
         return 0
     except FileNotFoundError as e:

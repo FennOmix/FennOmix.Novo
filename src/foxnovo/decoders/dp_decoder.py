@@ -1,10 +1,14 @@
+import logging
+import os
+
 import numpy as np
+import torch
 import torch.nn.functional as F
 from numba import njit
 
 from foxnovo.constants import WATER_MASS
-from foxnovo.model.utils import PeptideMass
 
+logger = logging.getLogger(__name__)
 WATER_MW = WATER_MASS
 
 
@@ -147,7 +151,11 @@ class DP_Decoder:
         max_length=14,
         mass_tol=2,
         ppm=20,
+        use_cuda_dp: bool = True,
     ):
+        # Import after module initialization: foxnovo.model exports the model using this decoder.
+        from foxnovo.model.utils import PeptideMass
+
         self._peptide_mass = PeptideMass(residues=residues)
         self._amino_acids = list(self._peptide_mass.masses.keys()) + ["$"]
         self._idx2aa = np.array([""] + self._amino_acids)
@@ -162,6 +170,10 @@ class DP_Decoder:
         self.target_lengths = np.arange(min_length, max_length + 1)
         self.mass_tol = mass_tol
         self.ppm = ppm
+        self.use_cuda_dp = use_cuda_dp
+        env_use_cuda = os.environ.get("FOXNOVO_USE_CUDA_DP")
+        if env_use_cuda is not None:
+            self.use_cuda_dp = use_cuda_dp and env_use_cuda.lower() not in ("0", "false", "no")
 
     def translate_top_k_seqs(self, batch_seqs_list):
         result = []
@@ -189,11 +201,41 @@ class DP_Decoder:
             self.target_lengths,
         )
 
-    def find_top_sequence(self, logits, precursors_masses):
-        """ori_name: find_top_sequence_fenn"""
-        logits = logits.clone()
-        logits[..., 0] = -1e9
-        probs = F.softmax(logits, dim=-1).cpu().numpy()
+    def find_top_sequence(self, logits, precursors_masses, *, use_cuda=None):
+        """Decode logits into candidate sequences.
+
+        Uses the parallel CUDA DP kernel when logits are on CUDA and
+        ``use_cuda_dp`` is enabled, otherwise falls back to the original numba
+        CPU implementation (kept unchanged for exact compatibility).
+        """
+        strict = use_cuda is True
+        if use_cuda is None:
+            use_cuda = bool(
+                self.use_cuda_dp and isinstance(logits, torch.Tensor) and logits.is_cuda
+            )
+        if use_cuda:
+            try:
+                from foxnovo.decoders.dp_cuda import find_top_sequence_cuda
+
+                return find_top_sequence_cuda(self, logits, precursors_masses)
+            except Exception as exc:
+                if strict:
+                    raise
+                self.use_cuda_dp = False
+                logger.warning("CUDA DP failed (%s). Using CPU DP for this decoder.", exc)
+                logger.debug("CUDA DP failure", exc_info=True)
+
+        if isinstance(logits, torch.Tensor):
+            logits = logits.detach().float()
+            logits = logits.clone()
+            logits[..., 0] = -1e9
+            probs = F.softmax(logits, dim=-1).cpu().numpy()
+        else:
+            probs = np.asarray(logits)
+            probs = probs.copy()
+            probs[..., 0] = 0.0
+        if isinstance(precursors_masses, torch.Tensor):
+            precursors_masses = precursors_masses.detach().cpu().numpy()
         seqs_list, scores_list, valid_mask = self.find_batch_top_k_seqs(probs, precursors_masses)
         final_seqs = self.translate_top_k_seqs(seqs_list)
         return final_seqs, seqs_list, scores_list, valid_mask
