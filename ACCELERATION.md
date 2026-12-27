@@ -20,7 +20,6 @@ DP to CPU. The model stays on its selected device.
 Use `find_top_sequence(..., use_cuda=True)` for strict comparisons.
 Keep batch size fixed when comparing throughput. Decoding per batch bounds
 workspace growth independently of the number of spectra in the file.
-Run `python -m pytest tests/test_acceleration.py -rs` to check backend coverage.
 
 ## Prediction controls
 
