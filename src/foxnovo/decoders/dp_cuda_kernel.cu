@@ -1,7 +1,7 @@
-// CUDA implementation of FoxNovo's precursor-mass-constrained DP beam decoder.
+// CUDA implementation of FoxNovo's precursor-mass-constrained DP decoder.
 //
-// One CUDA thread decodes one spectrum: every spectrum's beam search (top_k
-// beams, positions 0..L-1, precursor-mass checks at min_length..max_length)
+// One CUDA thread decodes one spectrum: every spectrum's DP search (top_k
+// positions 0..L-1, precursor-mass checks at min_length..max_length)
 // is independent, so a whole file of predicted logits can be decoded in
 // parallel in a single kernel launch.  The algorithm mirrors
 // decoders/dp_decoder.py::find_top_k_seqs_core exactly.
@@ -368,5 +368,5 @@ std::vector<torch::Tensor> decode_cuda(
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
-    m.def("decode", &decode_cuda, "FoxNovo DP beam decode on CUDA");
+    m.def("decode", &decode_cuda, "FoxNovo DP decode on CUDA");
 }
