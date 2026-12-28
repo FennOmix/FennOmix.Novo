@@ -498,7 +498,7 @@ def train(
     config_path: str | None = None,
 ) -> None:
     mconfig = load_config(config_path)
-    setup_runtime(mconfig)
+    setup_runtime(mconfig, training=True)
     config = mconfig.config
     runner = ModelRunner(config, model)
     logger.info("Training model from:\n  %s", train_folder)

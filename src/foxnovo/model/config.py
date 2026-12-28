@@ -1,6 +1,7 @@
 import contextlib
 import logging
 import os
+import platform
 import random
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -139,7 +140,7 @@ class ModelConfig:
             return self.cpu_bucket_size
         return window if device_type in ("cpu", "mps") else 0
 
-    def resolved(self) -> "ModelConfig":
+    def resolved(self, *, training: bool = False) -> "ModelConfig":
         """Resolve per-call defaults without changing the reusable configuration."""
         for name in ("cpu_process", "cpu_threads", "eval_batch_size"):
             value = getattr(self, name)
@@ -149,10 +150,19 @@ class ModelConfig:
         device_type = torch.device(device).type
         budget = _cpu_budget() if device_type == "cpu" else 1
         processes, threads = self.cpu_process, self.cpu_threads
-        # Keep the measured 8 x 3 ceiling. Reserve headroom on SMT desktops.
+        apple_cpu = (
+            device_type == "cpu"
+            and not training
+            and platform.system() == "Darwin"
+            and platform.machine() == "arm64"
+        )
+        # Apple Silicon has no SMT. Prefer independent single-threaded workers.
+        if apple_cpu and threads == "auto" and processes != 1:
+            threads = 1
         if processes == "auto":
             per_worker = 3 if threads == "auto" else threads
-            processes = min(8, max(1, budget // (2 * per_worker)))
+            slots = per_worker if apple_cpu else 2 * per_worker
+            processes = min(8, max(1, budget // slots))
         if threads == "auto":
             threads = min(3, max(1, budget // processes))
         batch = self.eval_batch_size
@@ -259,9 +269,9 @@ def seeding(seed: int) -> None:
     seed_everything(seed)
 
 
-def setup_runtime(config: Config) -> None:
+def setup_runtime(config: Config, *, training: bool = False) -> None:
     if config.device_str == "cpu":
-        threads = config.config.resolved().cpu_threads
+        threads = config.config.resolved(training=training).cpu_threads
         torch.set_num_threads(threads)
         with contextlib.suppress(RuntimeError):
             torch.set_num_interop_threads(1)
