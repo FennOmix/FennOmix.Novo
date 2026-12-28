@@ -85,13 +85,10 @@ are propagated. No per-batch synchronization is added for error detection.
 
 | Platform | Median spectra/s |
 | --- | ---: |
-| Windows · Intel Core i9-14900K | 153.2 |
-| Windows · RTX 3090 (CUDA) | 1,633.6 |
-| macOS · M4 Pro CPU | 324.3 |
-| macOS · M4 Pro GPU (MPS) | 543.6 |
-| RTX 4090 (CUDA, separate run) | ~4,600 |
+| Windows · Intel Core i9-14900K | ~150 |
+| Windows · RTX 3090 (CUDA) | ~1,600 |
+| macOS · M4 Pro CPU | ~320 |
+| macOS · M4 Pro GPU (MPS) | ~540 |
+| RTX 4090 (CUDA) | ~4,600 |
 
-The first four medians use per-file MS2 rates for the same HLA-I dataset.
-Timing includes HDF5 input, Top-10 inference and two-column CSV output.
-It excludes setup, warm-up and pGlyco scoring. The RTX 3090 used PyTorch
-attention and CUDA DP.
+The above results come from limit tests on small-batch samples, with inputs in HDF format.
