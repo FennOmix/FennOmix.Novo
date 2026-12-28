@@ -54,12 +54,12 @@ The pretrained model checkpoint for HLA-I immunopeptides is available upon reque
 
 ### Fragmentation mode
 
-Choose the mode that matches the spectra and supply the corresponding checkpoint.
+Choose the `HCD` or `EThcD` mode that matches the spectra and corresponding checkpoint.
 Both `foxnovo train` and `foxnovo predict` accept `--fragmentation-type`.
 You can also set `fragmentation_type` in YAML or pass it to the Python API.
 An explicit argument overrides YAML.
 
-| Mode | Training labels and DP recall | Fragment series used for pGlyco scoring |
+| Mode | Training labels and DP recall | Fragment series used for scoring |
 | --- | --- | --- |
 | `HCD` (default) | Treat I as L | b, y |
 | `EThcD` | Distinguish I and L | b, y, c, z |
