@@ -2,6 +2,7 @@
 # Omitted fields use defaults from foxnovo.model.config.ModelConfig.
 
 # Runtime
+fragmentation_type: HCD  # HCD or EThcD (legacy name EXD)
 device: auto
 use_varlen_flash_attn: true
 use_cuda_dp: true

@@ -52,6 +52,18 @@ Training expects HDF5 inputs. Prediction defaults to HDF5-only behavior unless y
 The pretrained model checkpoint for HLA-I immunopeptides is available upon request. Request information is collected solely for tracking usage and demand statistics.<br>
 [Request access to FoxNovo_HLAI_v1.0.ckpt](https://fennomix.lab.westlake.edu.cn/register/)
 
+### Fragmentation mode
+
+Choose the `HCD` or `EThcD` mode that matches the spectra and corresponding checkpoint.
+Both `foxnovo train` and `foxnovo predict` accept `--fragmentation-type`.
+You can also set `fragmentation_type` in YAML or pass it to the Python API.
+An explicit argument overrides YAML.
+
+| Mode | Training labels and DP recall | Fragment series used for scoring |
+| --- | --- | --- |
+| `HCD` (default) | Treat I as L | b, y |
+| `EThcD` | Distinguish I and L | b, y, c, z |
+
 ## Training
 
 Training functionality is provided for users who want to train or fine-tune FoxNovo models on custom datasets.
@@ -89,6 +101,15 @@ foxnovo predict \
 
 Add `--device cpu` to force CPU prediction. If you run out of GPU memory,
 try `--eval-batch-size 64`. See [advanced settings](ACCELERATION.md) for tuning.
+
+For EThcD spectra, use the EThcD checkpoint.
+
+```bash
+foxnovo predict --fragmentation-type EThcD \
+  --predict-folder /path/to/ethcd_hdf5 \
+  --model-weights /path/to/FoxNovo_HLAI_EXD_v1.0.ckpt \
+  --output-folder /path/to/ethcd_results
+```
 
 Single HDF file prediction also works:
 
@@ -179,10 +200,12 @@ if __name__ == "__main__":
 
 ## Output
 
-The output CSV contains predicted peptide sequences, precursor information, decoding scores and fragment-ion matching statistics.
-Prediction writes one CSV per input HDF5 file. The output columns are:
+The CLI and Python API write one CSV per input file. Both modes report the
+decoder score (`nar_dp_score`) and the pGlyco fragment match score (`score`).
+The columns shared by both modes are:
 
 - `spec_idx`
+- `scan_num`
 - `modified_sequence`
 - `nar_dp_score`
 - `nar_dp_top`
@@ -203,6 +226,17 @@ Prediction writes one CSV per input HDF5 file. The output columns are:
 - `y_matched_ion_ratio`
 
 
+### EThcD-specific output
+
+EThcD adds `c_matched_ion_count`, `z_matched_ion_count`, `c_matched_ion_ratio`
+and `z_matched_ion_ratio`. Two further columns describe I/L evidence.
+
+- `w_ion_intensity` reports the matched intensities for both I and L hypotheses
+  at each non-N-terminal I/L site.
+- `w_ion_corrected_sequence` selects the stronger hypothesis while preserving
+  modifications. Ties, missing evidence and N-terminal sites keep the model
+  assignment. The original `modified_sequence` is retained.
+
 ### Recommended peptide selection and quality control
 
 For each MS2 spectrum, multiple candidate peptide sequences may be generated using DP-decoder. We recommend the following filtering strategy:
@@ -217,12 +251,12 @@ For each MS2 spectrum, multiple candidate peptide sequences may be generated usi
 
 3. **Score and match-ion based filtering using `score` and `matched_ion_ratio`**
 
-   Based on our evaluation, a score cutoff of **30** provides a reliable and balance quality threshold.
+   We evaluated a score cutoff of **30** for HCD. Assess the cutoff separately for EThcD.
    Higher fragment-ion matching ratios indicate stronger agreement between the predicted peptide sequence and the experimental MS/MS spectrum. Therefore, `matched_ion_ratio` can be used for more stringent quality control.
 
 ## CPU/GPU Note
 
-In our large-scale benchmark using HDF5 files in the native input format expected by FoxNovo, inference throughput exceeded ~2,800 spectra/s on a single NVIDIA RTX 4090 and 200 spectra/s on an AMD EPYC 9554 64-Core Processor platform.
+In our large-scale benchmark using HDF5 files in the native input format expected by FoxNovo, inference throughput exceeded ~4,600 spectra/s on a single NVIDIA RTX 4090 and 520 spectra/s on an AMD EPYC 9554 64-Core Processor platform.
 
 ## Citation
 
