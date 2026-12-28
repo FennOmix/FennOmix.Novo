@@ -1,6 +1,9 @@
 import logging
+import os
 import queue
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +30,28 @@ logger = logging.getLogger(__name__)
 def setup_multiprocessing(start_method: str = "spawn") -> None:
     if mp.get_start_method(allow_none=True) is None:
         mp.set_start_method(start_method)
+
+
+_spawn_lock = threading.Lock()
+
+
+@contextmanager
+def _cpu_worker_env(threads: int):
+    # OpenMP reads these before worker_predict_step runs. Only set missing defaults
+    # while spawning, and serialize concurrent FoxNovo launches in the same process.
+    defaults = {
+        "OMP_THREAD_LIMIT": str(threads),
+        "OMP_MAX_ACTIVE_LEVELS": "1",
+        "OMP_WAIT_POLICY": "PASSIVE",
+    }
+    with _spawn_lock:
+        missing = {k: v for k, v in defaults.items() if k not in os.environ}
+        try:
+            os.environ.update(missing)
+            yield
+        finally:
+            for key in missing:
+                os.environ.pop(key, None)
 
 
 class PeakCountBatches:
@@ -209,8 +234,10 @@ class ModelRunner:
         datamodule = self._create_predict_loader(hdf5_path)
         datamodule.setup()
         loader = datamodule.get_test_loader()
-        if self.device.type == "cpu" and self.config.cpu_bucket_size > 0:
-            loader = PeakCountBatches(loader, self.config.cpu_bucket_size)
+        if self.device.type == "mps":
+            loader.pin_memory = False
+        if self.config.peak_bucket_size > 0:
+            loader = PeakCountBatches(loader, self.config.peak_bucket_size)
         if self.device.type == "cpu" and self.config.cpu_process > 1 and len(loader) > 1:
             raw_results = self._predict_cpu_parallel(loader)
         else:
@@ -301,21 +328,23 @@ class ModelRunner:
         processes = []
         sentinels_sent = False
 
-        for _ in range(n_process):
-            p = ctx.Process(
-                target=worker_predict_step,
-                args=(input_queue, output_queue, self.model, self.device, self.config.cpu_threads),
-                daemon=True,
-            )
-            p.start()
-            processes.append(p)
-
         predict_result = []
         sent_count = 0
         received_count = 0
         loader_iter = iter(loader)
 
         try:
+            threads = self.config.cpu_threads
+            with _cpu_worker_env(threads):
+                for _ in range(n_process):
+                    p = ctx.Process(
+                        target=worker_predict_step,
+                        args=(input_queue, output_queue, self.model, self.device, threads),
+                        daemon=True,
+                    )
+                    p.start()
+                    processes.append(p)
+
             with tqdm(
                 total=num_batches, desc="predicting (CPU parallel)...", leave=False, unit="batch"
             ) as pbar:
@@ -418,15 +447,19 @@ class ModelRunner:
 
         if mode == "predict":
             self.model = load_model_weight(self.model, self.model_filename)
+            if self.device.type == "mps":
+                # MPS lacks the nested tensor mask check. Keep the global MHA fast path.
+                self.model.encoder.transformer_encoder.use_nested_tensor = False
             self.model.eval()
             logger.info(
-                "Prediction device=%s attention=%s DP=%s batch=%d",
+                "Prediction device=%s attention=%s DP=%s batch=%d peak_bucket_size=%d",
                 self.device,
                 "flash-attn varlen" if self.model.encoder.use_varlen_flash_attn else "PyTorch",
                 "CUDA requested"
                 if self.device.type == "cuda" and self.model.dp_decoder.use_cuda_dp
                 else "CPU",
                 self.config.eval_batch_size,
+                self.config.peak_bucket_size,
             )
             if self.device.type == "cpu" and self.config.cpu_process > 1:
                 self.model.share_memory()

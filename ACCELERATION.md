@@ -5,7 +5,9 @@ configuration. Both default to true on compatible CUDA inputs. Set either
 to false for comparisons. CPU and MPS use PyTorch attention and Numba DP.
 Device auto-selection prefers CUDA, then MPS, then CPU. Training attention stays padded.
 FlashAttention requires a compatible flash-attn 2 installation and GPU.
-It uses FP16 for FP32 inputs by default (`FOXNOVO_FLASH_DTYPE=bf16` selects BF16).
+For FP32 models, the external FlashAttention kernel takes FP16 queries, keys
+and values by default (`FOXNOVO_FLASH_DTYPE=bf16` selects BF16). Its output
+returns to FP32. The model weights and CUDA DP inputs stay in FP32.
 Check both encoder and decoder flags before benchmarking since missing
 flash-attn disables packing. Validate recall against the same checkpoint.
 
@@ -35,17 +37,17 @@ keep the YAML value or the built-in default.
 | cpu_process | --cpu-process | auto (up to 8) |
 | cpu_threads | --cpu-threads | auto (up to 3 per worker) |
 | eval_batch_size | --eval-batch-size | auto (CPU 32 or 64, CUDA 256, MPS 128) |
-| cpu_bucket_size | --cpu-bucket-size | 0 (off) |
+| peak_bucket_size | --peak-bucket-size | auto (2048 spectra on CPU/MPS, off on CUDA) |
 
 ```python
 from foxnovo.api import predict
 
 if __name__ == "__main__":
     predict("sample.hdf5", "output", "model.ckpt", device="cpu",
-            cpu_process=8, cpu_threads=3, eval_batch_size=64, cpu_bucket_size=8192)
+            cpu_process=8, cpu_threads=3, eval_batch_size=64, peak_bucket_size=2048)
 ```
 
-Use `auto` or a positive integer for each of the three sizing controls.
+Use `auto` or a positive integer for CPU processes, threads and batch size.
 Explicit numbers override the heuristic. For prediction, `auto` uses 256 spectra per
 batch on CUDA and 128 on MPS. It does not probe free memory or retry with a
 smaller batch after an out-of-memory error. CPU sizing uses logical CPU count,
@@ -56,9 +58,17 @@ on up to four logical CPUs and 64 otherwise. Training validation retains
 its default batch size of 256. Inspect the resolved values on `runner.config`.
 
 CPU multiprocessing needs an importable main script with the entry guard above.
-For interactive notebooks use cpu_process=1. Bucketing sorts filtered peaks by
-spectrum length inside a bounded window (rounded down to a multiple of the
-batch size). It can change output order. Compare by spec_idx and rank.
+For interactive notebooks use `cpu_process=1`. Spawned CPU workers default to
+one active OpenMP level, a thread limit of `cpu_threads` and passive waiting.
+Explicit OpenMP environment settings take precedence.
+
+CPU and MPS prediction group spectra with similar filtered peak counts within
+each window to reduce padding. This preserves the peak limit and batch size
+but can change row order. Compare by `spec_idx` and `nar_dp_top`. Set
+`peak_bucket_size: 0` to disable grouping. The legacy `cpu_bucket_size`
+option still controls CPU prediction only. CUDA ignores both settings.
+MPS uses FP32 with nested tensors disabled only on the prediction encoder.
+
 The CPU process count only applies to CPU model inference, including DP.
 CUDA forward with CPU DP runs in the main process. FOXNOVO_USE_CUDA_DP=0
 disables CUDA DP even when enabled in the configuration.
@@ -70,3 +80,15 @@ kernel error, the model logs a warning, disables both packed attention paths
 and retries the same batch once using PyTorch. CUDA DP remains independent.
 Out-of-memory errors and fatal CUDA faults such as illegal memory access
 are propagated. No per-batch synchronization is added for error detection.
+
+## HLA inference throughput
+
+| Platform | Median spectra/s |
+| --- | ---: |
+| Windows · Intel Core i9-14900K | ~150 |
+| Windows · RTX 3090 (CUDA) | ~1,600 |
+| macOS · M4 Pro CPU | ~320 |
+| macOS · M4 Pro GPU (MPS) | ~540 |
+| RTX 4090 (CUDA) | ~4,600 |
+
+The above results come from limit tests on small-batch samples, with inputs in HDF format.

@@ -194,6 +194,7 @@ class DeNovoAPI:
         cpu_process: int | str | None = None,
         cpu_threads: int | str | None = None,
         cpu_bucket_size: int | None = None,
+        peak_bucket_size: int | str | None = None,
         eval_batch_size: int | str | None = None,
     ) -> None:
         """
@@ -210,6 +211,7 @@ class DeNovoAPI:
                     If None, uses weights provided during initialization.
                 data_format (str): Input format. Default: "hdf5".
                 fragmentation_type: HCD or EThcD for this call only.
+                peak_bucket_size: CPU/MPS sorting window in spectra. Zero disables sorting.
             Returns:
                 None
             Raises:
@@ -257,9 +259,14 @@ class DeNovoAPI:
             "cpu_process": cpu_process,
             "cpu_threads": cpu_threads,
             "cpu_bucket_size": cpu_bucket_size,
+            "peak_bucket_size": peak_bucket_size,
             "eval_batch_size": eval_batch_size,
         }
-        cfg = replace(self.config.config, **{k: v for k, v in options.items() if v is not None})
+        overrides = {k: v for k, v in options.items() if v is not None}
+        if peak_bucket_size is not None:
+            # An explicit per-call window takes precedence over legacy CPU-only YAML.
+            overrides["cpu_bucket_size"] = None
+        cfg = replace(self.config.config, **overrides)
         runtime = Config(config=cfg)
         setup_runtime(runtime)
         runner = ModelRunner(runtime.config, weights_to_use)
@@ -313,6 +320,7 @@ def predict(
     cpu_process: int | str | None = None,
     cpu_threads: int | str | None = None,
     cpu_bucket_size: int | None = None,
+    peak_bucket_size: int | str | None = None,
     eval_batch_size: int | str | None = None,
 ) -> None:
     """
@@ -342,6 +350,7 @@ def predict(
         cpu_process=cpu_process,
         cpu_threads=cpu_threads,
         cpu_bucket_size=cpu_bucket_size,
+        peak_bucket_size=peak_bucket_size,
         eval_batch_size=eval_batch_size,
     )
 
@@ -433,8 +442,11 @@ def create_parser() -> argparse.ArgumentParser:
     predict_parser.add_argument("--cpu-process", type=_auto_or_int)
     predict_parser.add_argument("--cpu-threads", type=_auto_or_int)
     predict_parser.add_argument(
-        "--cpu-bucket-size", type=int, help="Sort CPU spectra in bounded windows"
+        "--peak-bucket-size",
+        type=_auto_or_int,
+        help="CPU/MPS spectra per sorting window (auto, 0 to disable)",
     )
+    predict_parser.add_argument("--cpu-bucket-size", type=int, help=argparse.SUPPRESS)
     predict_parser.add_argument("--eval-batch-size", type=_auto_or_int)
     predict_parser.add_argument(
         "--predict-folder",
@@ -512,6 +524,7 @@ def cli_predict(args: argparse.Namespace) -> int:
             cpu_process=args.cpu_process,
             cpu_threads=args.cpu_threads,
             cpu_bucket_size=args.cpu_bucket_size,
+            peak_bucket_size=args.peak_bucket_size,
             eval_batch_size=args.eval_batch_size,
         )
         return 0
