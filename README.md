@@ -202,6 +202,10 @@ Prediction writes one CSV per input HDF5 file. The output columns are:
 - `b_matched_ion_ratio`
 - `y_matched_ion_ratio`
 
+Use `spec_idx` to look up the scan number (`scan_num` or `scan_number`) in the
+input HDF spectrum table when available. The separate EThcD branch also writes
+`scan_num` immediately after `spec_idx` in both HCD and EThcD output.
+
 ### Recommended peptide selection and quality control
 
 For each MS2 spectrum, multiple candidate peptide sequences may be generated using DP-decoder. We recommend the following filtering strategy:
