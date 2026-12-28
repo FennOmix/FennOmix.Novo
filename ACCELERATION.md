@@ -83,27 +83,15 @@ are propagated. No per-batch synchronization is added for error detection.
 
 ## HLA inference throughput
 
-| Platform | CPU workers × threads | Batch size | Peak window | Overall spectra/s | Median spectra/s |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Windows · Intel Core i9-14900K | 8 × 4 | 8 | 8,192 | 153.8 | 153.2 |
-| Windows · RTX 3090 (CUDA) | — | 2,048 | Off | 1,633.1 | 1,633.6 |
-| macOS · M4 Pro CPU | 12 × 1 | 16 | 8,192 | 325.8 | 324.3 |
-| macOS · M4 Pro GPU (MPS) | — | 128 | 8,192 | 548.5 | 543.6 |
-| RTX 4090 (CUDA, separate run) | — | — | — | — | ~4,600 |
+| Platform | Median spectra/s |
+| --- | ---: |
+| Windows · Intel Core i9-14900K | 153.2 |
+| Windows · RTX 3090 (CUDA) | 1,633.6 |
+| macOS · M4 Pro CPU | 324.3 |
+| macOS · M4 Pro GPU (MPS) | 543.6 |
+| RTX 4090 (CUDA, separate run) | ~4,600 |
 
-The first four rows cover the same six HDF5 files (344,819 MS2 spectra).
-Overall throughput divides the total MS2 count by total elapsed time. The
-median uses the six individual file rates. Only the median is available
-for the separate RTX 4090 run.
-
-The six-file tests used the FoxNovo HLA-I v1.0 checkpoint, HCD, FP32, Top-10
-decoding and a precursor tolerance of 0 Da plus 20 ppm. Timing includes
-local HDF5 reads, preprocessing, inference, DP and CSV output
-(`spec_idx`, `modified_sequence`). It excludes model loading, worker
-startup, warm-up and pGlyco scoring. CPU workers persisted across files.
-The Windows CPU run restarted before completing the last file. Its timing
-includes the successful retry only.
-
-The RTX 3090 used PyTorch attention and the project's CUDA DP kernel
-compiled with NVRTC. Batch 1,024 reached 1,632.0 spectra/s on the same
-files. The four platforms agreed on every Top-1 prediction.
+The first four medians use per-file MS2 rates for the same HLA-I dataset.
+Timing includes HDF5 input, Top-10 inference and two-column CSV output.
+It excludes setup, warm-up and pGlyco scoring. The RTX 3090 used PyTorch
+attention and CUDA DP.
