@@ -256,7 +256,7 @@ For each MS2 spectrum, multiple candidate peptide sequences may be generated usi
 
 ## CPU/GPU Note
 
-In our large-scale benchmark using HDF5 files in the native input format expected by FoxNovo, inference throughput exceeded ~2,800 spectra/s on a single NVIDIA RTX 4090 and 200 spectra/s on an AMD EPYC 9554 64-Core Processor platform.
+In our large-scale benchmark using HDF5 files in the native input format expected by FoxNovo, inference throughput exceeded ~4,600 spectra/s on a single NVIDIA RTX 4090 and 520 spectra/s on an AMD EPYC 9554 64-Core Processor platform.
 
 ## Citation
 
