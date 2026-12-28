@@ -1,4 +1,4 @@
-"""CUDA-accelerated FoxNovo DP beam decoder.
+"""CUDA-accelerated FoxNovo DP decoder.
 
 PyTorch builds for the visible GPU architectures on first use. The default
 PyTorch extension cache can be overridden with FOXNOVO_DP_CUDA_BUILD_DIR.
