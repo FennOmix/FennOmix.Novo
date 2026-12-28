@@ -46,7 +46,9 @@ if __name__ == "__main__":
 ```
 
 Use `auto` or a positive integer for each of the three sizing controls.
-Explicit numbers override the heuristic. CPU sizing uses logical CPU count,
+Explicit numbers override the heuristic. For CUDA and MPS, `auto` uses a fixed
+batch size of 256. It does not probe free memory or retry with a smaller batch
+after an out-of-memory error. CPU sizing uses logical CPU count,
 process affinity when available, and the Linux cgroup v2 quota when present.
 With all three set to auto, allow one worker per six logical CPUs with at
 least one worker and up to three threads each. CPU batches have 32 spectra

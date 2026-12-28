@@ -76,12 +76,19 @@ foxnovo train \
 
 ## Prediction
 
+We recommend starting with the command below. FoxNovo automatically selects
+CUDA, Apple MPS or CPU and sets the prediction batch size. On CPU, it can use
+multiple processes and threads even for a single file.
+
 ```bash
 foxnovo predict \
   --predict-folder /path/to/predict_hdf5 \
   --model-weights /path/to/model.ckpt \
   --output-folder /path/to/output_csv
 ```
+
+Add `--device cpu` to force CPU prediction. If you run out of GPU memory,
+try `--eval-batch-size 64`. See [advanced settings](ACCELERATION.md) for tuning.
 
 Single HDF file prediction also works:
 
@@ -124,48 +131,6 @@ foxnovo predict \
 
 When conversion is needed, FoxNovo writes cached HDF files under `<output_folder>/_foxnovo_hdf_cache/`. Thermo RAW support depends on AlphaRaw and its Python/.NET reader support in your local environment.
 
-### Choose a prediction device
-
-With `--device auto` (the default), FoxNovo tries CUDA, then Apple MPS, then CPU.
-The same prediction command accepts `--device cuda`, `--device mps` or `--device cpu`.
-CPU and MPS use PyTorch attention and CPU decoding.
-
-On a compatible NVIDIA GPU, FoxNovo tries variable-length FlashAttention and
-CUDA dynamic programming (DP) independently. Install a compatible `flash-attn` 2
-package for packed attention. CUDA DP builds from bundled source on first use
-and requires Ninja, the CUDA toolkit (`nvcc`) and a host compiler (MSVC on
-Windows or GCC on Linux). The build is cached for later runs.
-
-```bash
-foxnovo predict --device cuda --varlen-flash-attn --cuda-dp \
-  --eval-batch-size 256 --predict-folder /path/to/predict_hdf5 \
-  --model-weights /path/to/model.ckpt --output-folder /path/to/gpu_results
-```
-
-Increase the batch size to 1024 if GPU memory allows. Reduce it if you run
-out of memory. Check the logs to see which backends ran. Missing dependencies
-or recoverable failures can switch attention to PyTorch or decoding to CPU.
-For a controlled comparison, keep the batch size fixed and change one flag.
-
-| Goal | Options |
-| --- | --- |
-| Use PyTorch attention with CUDA DP | `--device cuda --no-varlen-flash-attn --cuda-dp` |
-| Keep inference on CUDA and decode on CPU | `--device cuda --no-cuda-dp` |
-| Disable both optional accelerators | `--device cuda --no-varlen-flash-attn --no-cuda-dp` |
-
-### Run one file with multiple CPU workers
-
-Start with `--device cpu` for automatic sizing. To try eight processes with
-four threads each, group spectra by peak count within windows of 8192 spectra.
-Grouping can change row order. Compare predictions by `spec_idx` and rank.
-
-```bash
-foxnovo predict --device cpu --cpu-process 8 --cpu-threads 4 \
-  --eval-batch-size 16 --cpu-bucket-size 8192 \
-  --predict-folder /path/to/sample.hdf5 --model-weights /path/to/model.ckpt \
-  --output-folder /path/to/cpu_results
-```
-
 ## Configuration
 
 FoxNovo includes an editable YAML configuration template at `config.yaml`. The `--config` option is optional; when it is omitted, FoxNovo uses the built-in defaults from `ModelConfig`. CLI arguments override overlapping YAML values when they are provided.
@@ -200,10 +165,6 @@ if __name__ == "__main__":
         predict_folder="/path/to/predict_hdf5",
         output_folder="/path/to/output_csv",
         model_weights="/path/to/model.ckpt",
-        config_path="config.yaml",
-        device="auto",
-        use_varlen_flash_attn=True,
-        use_cuda_dp=True,
     )
 ```
 
@@ -259,11 +220,6 @@ For each MS2 spectrum, multiple candidate peptide sequences may be generated usi
    Higher fragment-ion matching ratios indicate stronger agreement between the predicted peptide sequence and the experimental MS/MS spectrum. Therefore, `matched_ion_ratio` can be used for more stringent quality control.
 
 ## CPU/GPU Note
-
-See [inference controls and CPU tuning](ACCELERATION.md) for device selection,
-FlashAttention, CUDA DP, thread counts and peak-count bucketing.
-
-GPU is recommended for normal model use. CPU prediction is supported, including the current multiprocessing prediction path, but it is slower.
 
 In our large-scale benchmark using HDF5 files in the native input format expected by FoxNovo, inference throughput exceeded ~2,800 spectra/s on a single NVIDIA RTX 4090 and 200 spectra/s on an AMD EPYC 9554 64-Core Processor platform.
 
