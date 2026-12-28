@@ -225,10 +225,6 @@ The columns shared by both modes are:
 - `b_matched_ion_ratio`
 - `y_matched_ion_ratio`
 
-`scan_num` uses the source `scan_num`, then `scan_number` when available.
-If neither is available, FoxNovo uses `spec_idx + 1` before any index reset
-during conversion. For existing HDF files with renumbered indices and no
-native scan information, this fallback may differ from the raw scan number.
 
 ### EThcD-specific output
 
