@@ -127,8 +127,8 @@ class ModelConfig:
             raise ValueError("cpu_bucket_size must be a non-negative integer")
 
         device = get_default_device()[1] if self.device == "auto" else self.device
-        cpu = torch.device(device).type == "cpu"
-        budget = _cpu_budget() if cpu else 1
+        device_type = torch.device(device).type
+        budget = _cpu_budget() if device_type == "cpu" else 1
         processes, threads = self.cpu_process, self.cpu_threads
         # Keep the measured 8 x 3 ceiling. Reserve headroom on SMT desktops.
         if processes == "auto":
@@ -138,9 +138,10 @@ class ModelConfig:
             threads = min(3, max(1, budget // processes))
         batch = self.eval_batch_size
         if batch == "auto":
-            batch = 256
-            if cpu:
+            if device_type == "cpu":
                 batch = 32 if budget <= 4 else 64
+            else:
+                batch = 128 if device_type == "mps" else 256
         return replace(
             self, device=device, cpu_process=processes, cpu_threads=threads, eval_batch_size=batch
         )

@@ -34,7 +34,7 @@ keep the YAML value or the built-in default.
 | use_cuda_dp | --cuda-dp / --no-cuda-dp | true |
 | cpu_process | --cpu-process | auto (up to 8) |
 | cpu_threads | --cpu-threads | auto (up to 3 per worker) |
-| eval_batch_size | --eval-batch-size | auto (CPU 32 or 64, CUDA/MPS 256) |
+| eval_batch_size | --eval-batch-size | auto (CPU 32 or 64, CUDA 256, MPS 128) |
 | cpu_bucket_size | --cpu-bucket-size | 0 (off) |
 
 ```python
@@ -46,9 +46,9 @@ if __name__ == "__main__":
 ```
 
 Use `auto` or a positive integer for each of the three sizing controls.
-Explicit numbers override the heuristic. For CUDA and MPS, `auto` uses a fixed
-batch size of 256. It does not probe free memory or retry with a smaller batch
-after an out-of-memory error. CPU sizing uses logical CPU count,
+Explicit numbers override the heuristic. For prediction, `auto` uses 256 spectra per
+batch on CUDA and 128 on MPS. It does not probe free memory or retry with a
+smaller batch after an out-of-memory error. CPU sizing uses logical CPU count,
 process affinity when available, and the Linux cgroup v2 quota when present.
 With all three set to auto, allow one worker per six logical CPUs with at
 least one worker and up to three threads each. CPU batches have 32 spectra
