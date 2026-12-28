@@ -1,3 +1,4 @@
+import contextlib
 import re
 
 import torch
@@ -62,7 +63,12 @@ def pep_recall_evaluate(pred, truth, eos_token):
     return pep_top1_recall
 
 
-def worker_predict_step(input_queue, output_queue, model, device):
+def worker_predict_step(input_queue, output_queue, model, device, threads=3):
+    torch.set_num_threads(threads)
+    with contextlib.suppress(RuntimeError):
+        torch.set_num_interop_threads(1)
+    torch.set_flush_denormal(True)
+    model.eval()
     with torch.inference_mode():
         while True:
             batch = input_queue.get()

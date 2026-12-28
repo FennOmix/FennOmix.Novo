@@ -53,9 +53,6 @@ def filter_ignore_mods(psm_df, mods_column, ignore_mod):
     return filtered_df, deleted_count
 
 
-
-
-
 def build_mod_seq(sequences, mods_list, sites_list, mod_dict):
     result = []
     mass_dict = {k: "+" + v.split("+")[-1] for k, v in mod_dict.items()}

@@ -2,6 +2,11 @@ import torch
 from torch import nn
 
 from foxnovo.encoders.base_encoders import FloatEncoder, PositionalEncoder
+from foxnovo.model.flash_varlen import (
+    FLASH_ATTN_AVAILABLE,
+    decoder_layer_forward_varlen,
+    pack_valid_tokens,
+)
 
 
 class PeptideNARDecoder(nn.Module):
@@ -20,11 +25,16 @@ class PeptideNARDecoder(nn.Module):
         max_charge: int = 5,
         max_length: int = 14,
         num_classes: int = 20,
+        use_varlen_flash_attn: bool = True,
     ):
         nn.Module.__init__(self)
         self.max_length = max_length
         self.num_classes = num_classes
         self.dim_model = dim_model
+        # Use packed variable-length FlashAttention cross-attention during
+        # eval/inference when flash-attn is installed. Training keeps the
+        # original padded TransformerDecoder path unchanged.
+        self.use_varlen_flash_attn = bool(use_varlen_flash_attn and FLASH_ATTN_AVAILABLE)
         if pos_encoder:
             self.pos_encoder = PositionalEncoder(dim_model)
         else:
@@ -71,6 +81,28 @@ class PeptideNARDecoder(nn.Module):
         tgt = precursors.repeat(1, self.max_length + 1, 1)
         tgt_key_padding_mask = tgt.sum(axis=2) == 0
         tgt = self.pos_encoder(tgt)
+
+        if self.use_varlen_flash_attn and not self.training and memory.is_cuda:
+            if memory_key_padding_mask is not None:
+                valid_memory = ~memory_key_padding_mask.bool()
+            else:
+                valid_memory = torch.ones(
+                    memory.shape[0], memory.shape[1], dtype=torch.bool, device=memory.device
+                )
+            memory_packed, cu_seqlens_k, max_seqlen_k = pack_valid_tokens(memory, valid_memory)
+            dec_out = tgt
+            for layer in self.transformer_decoder.layers:
+                dec_out = decoder_layer_forward_varlen(
+                    layer,
+                    dec_out,
+                    memory_packed,
+                    cu_seqlens_k,
+                    max_seqlen_k,
+                    tgt_key_padding_mask=tgt_key_padding_mask,
+                )
+            if self.transformer_decoder.norm is not None:
+                dec_out = self.transformer_decoder.norm(dec_out)
+            return self.final(dec_out)
 
         dec_out = self.transformer_decoder(
             tgt=tgt,

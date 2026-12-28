@@ -2,7 +2,7 @@ import contextlib
 import logging
 import os
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -49,8 +49,23 @@ def get_default_device():
 
     if torch.cuda.is_available():
         return torch.device("cuda"), "cuda"
+    elif torch.backends.mps.is_available():
+        return torch.device("mps"), "mps"
     else:
         return torch.device("cpu"), "cpu"
+
+
+def _cpu_budget() -> int:
+    """Use CPUs available to this process, respecting affinity and cgroup v2."""
+    count = os.cpu_count() or 1
+    if hasattr(os, "sched_getaffinity"):
+        with contextlib.suppress(OSError):
+            count = min(count, len(os.sched_getaffinity(0)))
+    if os.name == "posix":
+        with contextlib.suppress(OSError, ValueError, ZeroDivisionError):
+            quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+            count = min(count, int(quota) // int(period))
+    return max(1, count)
 
 
 @dataclass
@@ -85,6 +100,8 @@ class ModelConfig:
     n_layers: int = 9
     dropout: float = 0.1
     dim_intensity: int | None = None
+    use_varlen_flash_attn: bool = True
+    use_cuda_dp: bool = True
     residues: dict[str, float] = field(default_factory=AA_MASS.copy)
     train_label_smoothing: float = 0.01
     model_save_path: str = ""
@@ -93,13 +110,41 @@ class ModelConfig:
     learning_rate: float = 0.0001
     weight_decay: float = 1e-5
     train_batch_size: int = 64
-    eval_batch_size: int = 256
+    eval_batch_size: int | str = "auto"
     max_epochs: int = 20
-    device: str = field(
-        default_factory=lambda: "cuda" if torch.cuda.is_available() else "cpu"
-    )  # cpu or cuda
-    cpu_threads: int = 3  # work if using cpu, threads every process, all = m x n
-    cpu_process: int = 8  # work if using cpu
+    device: str = field(default_factory=lambda: get_default_device()[1])
+    cpu_threads: int | str = "auto"
+    cpu_process: int | str = "auto"
+    cpu_bucket_size: int = 0  # spectra per sorting window, zero preserves input batching
+
+    def resolved(self) -> "ModelConfig":
+        """Resolve per-call defaults without changing the reusable configuration."""
+        for name in ("cpu_process", "cpu_threads", "eval_batch_size"):
+            value = getattr(self, name)
+            if value != "auto" and (type(value) is not int or value < 1):
+                raise ValueError(f"{name} must be 'auto' or a positive integer")
+        if type(self.cpu_bucket_size) is not int or self.cpu_bucket_size < 0:
+            raise ValueError("cpu_bucket_size must be a non-negative integer")
+
+        device = get_default_device()[1] if self.device == "auto" else self.device
+        device_type = torch.device(device).type
+        budget = _cpu_budget() if device_type == "cpu" else 1
+        processes, threads = self.cpu_process, self.cpu_threads
+        # Keep the measured 8 x 3 ceiling. Reserve headroom on SMT desktops.
+        if processes == "auto":
+            per_worker = 3 if threads == "auto" else threads
+            processes = min(8, max(1, budget // (2 * per_worker)))
+        if threads == "auto":
+            threads = min(3, max(1, budget // processes))
+        batch = self.eval_batch_size
+        if batch == "auto":
+            if device_type == "cpu":
+                batch = 32 if budget <= 4 else 64
+            else:
+                batch = 128 if device_type == "mps" else 256
+        return replace(
+            self, device=device, cpu_process=processes, cpu_threads=threads, eval_batch_size=batch
+        )
 
 
 @dataclass
@@ -111,14 +156,20 @@ class Config:
     def __post_init__(self):
         try:
             self.device_str = self.config.device
-            if self.device_str == "cuda" and not torch.cuda.is_available():
-                logger.warning("CUDA was requested but is unavailable; falling back to CPU.")
+            if self.device_str == "auto":
+                self.device_str = self.config.device = get_default_device()[1]
+            kind = torch.device(self.device_str).type
+            if (kind == "cuda" and not torch.cuda.is_available()) or (
+                kind == "mps" and not torch.backends.mps.is_available()
+            ):
+                logger.warning("%s unavailable, falling back to CPU.", kind)
                 self.device_str = "cpu"
                 self.config.device = "cpu"
             self.device = torch.device(self.device_str)
-        except:  # noqa: E722
-            self.device, self.device_str = get_default_device()
-            self.config.device = self.device_str
+        except (TypeError, RuntimeError) as exc:
+            raise ValueError(f"Invalid device: {self.config.device}") from exc
+        if self.device.type not in ("cpu", "cuda", "mps"):
+            raise ValueError(f"Unsupported device: {self.device}")
 
     @classmethod
     def from_yaml(cls, config_path: str | Path) -> "Config":
@@ -186,17 +237,12 @@ def seeding(seed: int) -> None:
 
 def setup_runtime(config: Config) -> None:
     if config.device_str == "cpu":
-        threads = config.config.cpu_threads
+        threads = config.config.resolved().cpu_threads
         torch.set_num_threads(threads)
         with contextlib.suppress(RuntimeError):
             torch.set_num_interop_threads(1)
         torch.backends.mkldnn.enabled = True
         torch.jit.enable_onednn_fusion(True)
-        try:
-            torch.backends.cuda.enable_flash_sdp(False)
-            torch.nn.functional.scaled_dot_product_attention  # noqa: B018
-        except:  # noqa: E722
-            pass
         torch.backends.openmp.enabled = True
         torch.set_flush_denormal(True)
     seed_everything(config.config.random_seed)

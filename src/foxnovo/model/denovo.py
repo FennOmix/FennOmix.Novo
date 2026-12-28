@@ -29,15 +29,38 @@ def setup_multiprocessing(start_method: str = "spawn") -> None:
         mp.set_start_method(start_method)
 
 
+class PeakCountBatches:
+    """Rebatch sequential test data by filtered peak count within bounded windows."""
+
+    def __init__(self, loader, window):
+        self.loader = loader
+        self.batch_size = loader.batch_size
+        self.window = max(1, window // self.batch_size) * self.batch_size
+
+    def __len__(self):
+        return len(self.loader)
+
+    def __iter__(self):
+        dataset = self.loader.dataset
+        for start in range(0, len(dataset), self.window):
+            rows = [dataset[i] for i in range(start, min(start + self.window, len(dataset)))]
+            rows.sort(key=lambda row: len(row[0]))
+            for offset in range(0, len(rows), self.batch_size):
+                yield self.loader.collate_fn(rows[offset : offset + self.batch_size])
+
+
 class ModelRunner:
     def __init__(
         self,
         config: ModelConfig,
         model_filename: None,
     ) -> None:
-        self.config = config
+        self.config = config.resolved()
         self.model_filename = model_filename
         self.device = torch.device(self.config.device)
+        self.validation_batch_size = (
+            256 if config.eval_batch_size == "auto" else config.eval_batch_size
+        )
         self.trainer = None
         self.model = None
         self.loaders = None
@@ -57,7 +80,7 @@ class ModelRunner:
             train_folder=train_folder,
             val_folder=val_folder,
             train_batch_size=self.config.train_batch_size,
-            eval_batch_size=self.config.eval_batch_size,
+            eval_batch_size=self.validation_batch_size,
             n_peaks=self.config.n_peaks,
             min_mz=self.config.min_mz,
             max_mz=self.config.max_mz,
@@ -186,7 +209,9 @@ class ModelRunner:
         datamodule = self._create_predict_loader(hdf5_path)
         datamodule.setup()
         loader = datamodule.get_test_loader()
-        if self.device.type == "cpu" and self.config.cpu_process > 1:
+        if self.device.type == "cpu" and self.config.cpu_bucket_size > 0:
+            loader = PeakCountBatches(loader, self.config.cpu_bucket_size)
+        if self.device.type == "cpu" and self.config.cpu_process > 1 and len(loader) > 1:
             raw_results = self._predict_cpu_parallel(loader)
         else:
             raw_results = self._predict_single_device(loader)
@@ -201,8 +226,6 @@ class ModelRunner:
     ):
         if output_folder is None:
             raise ValueError("output_folder must be provided for prediction.")
-        if self.device.type == "cpu" and self.config.cpu_process > 1:
-            setup_multiprocessing()
         self.initialize_model(mode="predict")
         success_count = 0
         source_files = [Path(path) for path in input_files]
@@ -253,7 +276,7 @@ class ModelRunner:
         return
 
     def _predict_single_device(self, loader):
-        """predict using single device (cpu or cuda)"""
+        """Predict on CPU, CUDA or MPS."""
         self.model.eval()
         predict_result = []
         with torch.no_grad():
@@ -266,22 +289,27 @@ class ModelRunner:
         return predict_result
 
     def _predict_cpu_parallel(self, loader):  # noqa: C901
-        n_process = self.config.cpu_process
-        input_queue = mp.Queue(maxsize=n_process * 2)
-        output_queue = mp.Queue()
+        num_batches = len(loader)
+        if not num_batches:
+            return []
+        n_process = min(self.config.cpu_process, num_batches)
+        logger.info("CPU workers=%d threads/worker=%d", n_process, self.config.cpu_threads)
+        # A host application may already have selected fork after OpenMP started.
+        ctx = mp.get_context("spawn")
+        input_queue = ctx.Queue(maxsize=n_process * 2)
+        output_queue = ctx.Queue()
         processes = []
         sentinels_sent = False
 
         for _ in range(n_process):
-            p = mp.Process(
+            p = ctx.Process(
                 target=worker_predict_step,
-                args=(input_queue, output_queue, self.model, self.device),
+                args=(input_queue, output_queue, self.model, self.device, self.config.cpu_threads),
                 daemon=True,
             )
             p.start()
             processes.append(p)
 
-        num_batches = len(loader)
         predict_result = []
         sent_count = 0
         received_count = 0
@@ -379,13 +407,28 @@ class ModelRunner:
             weight_min=self.config.weight_min,
             weight_max=self.config.weight_max,
             precursor_mass_ppm=self.config.precursor_mass_ppm,
+            use_varlen_flash_attn=(
+                self.config.use_varlen_flash_attn
+                and self.device.type == "cuda"
+                and torch.cuda.get_device_capability(self.device)[0] >= 8
+            ),
+            use_cuda_dp=self.config.use_cuda_dp,
         ).to(self.device)
 
         if mode == "predict":
             self.model = load_model_weight(self.model, self.model_filename)
-            if self.device.type == "cpu":
+            self.model.eval()
+            logger.info(
+                "Prediction device=%s attention=%s DP=%s batch=%d",
+                self.device,
+                "flash-attn varlen" if self.model.encoder.use_varlen_flash_attn else "PyTorch",
+                "CUDA requested"
+                if self.device.type == "cuda" and self.model.dp_decoder.use_cuda_dp
+                else "CPU",
+                self.config.eval_batch_size,
+            )
+            if self.device.type == "cpu" and self.config.cpu_process > 1:
                 self.model.share_memory()
-                self.model.eval()
         else:
             if self.model_filename:
                 logger.info("Fine-tuning from checkpoint: %s", self.model_filename)

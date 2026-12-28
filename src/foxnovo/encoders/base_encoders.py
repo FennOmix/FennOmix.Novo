@@ -233,7 +233,8 @@ class TokenizerEncoder(torch.nn.Module):
         return next(self.parameters()).device
 
     def peaks2token(self, spectra) -> tuple[torch.Tensor, torch.Tensor]:
-        spectra_mz = spectra[:, :, 0].squeeze(-1)
+        # Keep the peak axis even when every spectrum in a bucket has one peak.
+        spectra_mz = spectra[:, :, 0]
         int_part = torch.floor(spectra_mz) * 1000
         dec_part = torch.clamp(torch.round((spectra_mz - torch.floor(spectra_mz)) * 1000), max=999)
         int_part = int_part.clamp(0, self.token_lookup.size(0) - 1).long()

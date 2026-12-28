@@ -71,6 +71,9 @@ Repository = "https://github.com/FennOmix/FennOmix.Novo"
 [project.scripts]
 foxnovo = "foxnovo.cli:main"
 
+[tool.setuptools.package-data]
+"foxnovo.decoders" = ["*.cu"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

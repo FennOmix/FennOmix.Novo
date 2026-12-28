@@ -76,12 +76,19 @@ foxnovo train \
 
 ## Prediction
 
+We recommend starting with the command below. FoxNovo automatically selects
+CUDA, Apple MPS or CPU and sets the prediction batch size. On CPU, it can use
+multiple processes and threads even for a single file.
+
 ```bash
 foxnovo predict \
   --predict-folder /path/to/predict_hdf5 \
   --model-weights /path/to/model.ckpt \
   --output-folder /path/to/output_csv
 ```
+
+Add `--device cpu` to force CPU prediction. If you run out of GPU memory,
+try `--eval-batch-size 64`. See [advanced settings](ACCELERATION.md) for tuning.
 
 Single HDF file prediction also works:
 
@@ -150,15 +157,24 @@ This command converts the MGF file to a temporary prediction HDF under `tests/te
 ## Python API
 
 ```python
-from foxnovo.api import predict, train
+from foxnovo.api import predict
 
-train(train_folder="/path/to/train_hdf5", val_folder="/path/to/val_hdf5", config_path="config.yaml")
-predict(
-    predict_folder="/path/to/predict_hdf5",
-    output_folder="/path/to/output_csv",
-    model_weights="/path/to/model.ckpt",
-    config_path="config.yaml",
-)
+if __name__ == "__main__":
+    # Keep the main guard when using multiple CPU processes.
+    predict(
+        predict_folder="/path/to/predict_hdf5",
+        output_folder="/path/to/output_csv",
+        model_weights="/path/to/model.ckpt",
+    )
+```
+
+To train from Python, call `train` separately.
+
+```python
+from foxnovo.api import train
+
+if __name__ == "__main__":
+    train(train_folder="/path/to/train_hdf5", val_folder="/path/to/val_hdf5", config_path="config.yaml")
 ```
 
 ## Output
@@ -186,6 +202,7 @@ Prediction writes one CSV per input HDF5 file. The output columns are:
 - `b_matched_ion_ratio`
 - `y_matched_ion_ratio`
 
+
 ### Recommended peptide selection and quality control
 
 For each MS2 spectrum, multiple candidate peptide sequences may be generated using DP-decoder. We recommend the following filtering strategy:
@@ -204,8 +221,6 @@ For each MS2 spectrum, multiple candidate peptide sequences may be generated usi
    Higher fragment-ion matching ratios indicate stronger agreement between the predicted peptide sequence and the experimental MS/MS spectrum. Therefore, `matched_ion_ratio` can be used for more stringent quality control.
 
 ## CPU/GPU Note
-
-GPU is recommended for normal model use. CPU prediction is supported, including the current multiprocessing prediction path, but it is slower.
 
 In our large-scale benchmark using HDF5 files in the native input format expected by FoxNovo, inference throughput exceeded ~2,800 spectra/s on a single NVIDIA RTX 4090 and 200 spectra/s on an AMD EPYC 9554 64-Core Processor platform.
 
