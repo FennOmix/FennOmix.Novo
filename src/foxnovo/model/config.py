@@ -117,11 +117,27 @@ class ModelConfig:
     device: str = field(default_factory=lambda: get_default_device()[1])
     cpu_threads: int | str = "auto"
     cpu_process: int | str = "auto"
-    cpu_bucket_size: int = 0  # spectra per sorting window, zero preserves input batching
+    cpu_bucket_size: int | None = None  # Legacy CPU-only override
     fragmentation_type: str = "HCD"
+    peak_bucket_size: int | str = "auto"
 
     def __post_init__(self):
         self.fragmentation_type = normalize_fragmentation_type(self.fragmentation_type)
+
+    def _peak_window(self, device_type: str) -> int:
+        if self.cpu_bucket_size is not None and (
+            type(self.cpu_bucket_size) is not int or self.cpu_bucket_size < 0
+        ):
+            raise ValueError("cpu_bucket_size must be a non-negative integer")
+        window = self.peak_bucket_size
+        if window == "auto":
+            window = 2048
+        elif type(window) is not int or window < 0:
+            raise ValueError("peak_bucket_size must be 'auto' or a non-negative integer")
+
+        if device_type == "cpu" and self.cpu_bucket_size is not None:
+            return self.cpu_bucket_size
+        return window if device_type in ("cpu", "mps") else 0
 
     def resolved(self) -> "ModelConfig":
         """Resolve per-call defaults without changing the reusable configuration."""
@@ -129,9 +145,6 @@ class ModelConfig:
             value = getattr(self, name)
             if value != "auto" and (type(value) is not int or value < 1):
                 raise ValueError(f"{name} must be 'auto' or a positive integer")
-        if type(self.cpu_bucket_size) is not int or self.cpu_bucket_size < 0:
-            raise ValueError("cpu_bucket_size must be a non-negative integer")
-
         device = get_default_device()[1] if self.device == "auto" else self.device
         device_type = torch.device(device).type
         budget = _cpu_budget() if device_type == "cpu" else 1
@@ -149,7 +162,12 @@ class ModelConfig:
             else:
                 batch = 128 if device_type == "mps" else 256
         return replace(
-            self, device=device, cpu_process=processes, cpu_threads=threads, eval_batch_size=batch
+            self,
+            device=device,
+            cpu_process=processes,
+            cpu_threads=threads,
+            eval_batch_size=batch,
+            peak_bucket_size=self._peak_window(device_type),
         )
 
 
