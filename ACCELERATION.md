@@ -99,13 +99,7 @@ on similar hardware. For automatic defaults, see [Prediction controls](#predicti
 | macOS · M4 Pro GPU (MPS) | ~540 | — | 128 | 8192 | 6 |
 | macOS · M4 Pro CPU | ~320 | 12 × 1 | 16 | 8192 | 6 |
 
-Throughput is the median of the per-file MS2 rates. Timing includes HDF5
-reads, preprocessing, inference, DP and two-column CSV output. All runs
-skipped pGlyco scoring. The standard CLI scores candidates and writes
-additional columns.
 
-The RTX 4090 and EPYC 9554 processed the same 626 HLA-I files
+The RTX 4090 and EPYC 9554 processed the same 626 HLA-I hdf5 files
 (24,086,979 MS2 spectra). The other four platforms used a separate set
-of six local HLA-I files with FP32, Top-10, 0 Da and 20 ppm. These six-file
-runs excluded startup and warm-up. The i9-14900K and M4 Pro CPU runs
-used persistent workers. The RTX 3090 used PyTorch attention and CUDA DP.
+of six local HLA-I hdf5 files.
