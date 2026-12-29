@@ -94,13 +94,20 @@ are propagated. No per-batch synchronization is added for error detection.
 | macOS · M4 Pro CPU | ~320 |
 | macOS · M4 Pro GPU (MPS) | ~540 |
 | RTX 4090 (CUDA) | ~4,600 |
+| Linux · AMD EPYC 9554 | ~700 |
 
 The first four rows report median per-file MS2 throughput over six HLA-I
 HDF5 files using FP32, Top-10, 0 Da and 20 ppm. Timing covers local reads,
 preprocessing, inference, DP and two-column CSV output. It excludes startup,
 warm-up and pGlyco scoring. The standard CLI also scores candidates and writes
-additional columns. The RTX 4090 median comes from a separate run.
+additional columns.
 
 The CPU runs used persistent workers (Windows 8 × 4, batch 8, M4 Pro 12 × 1,
 batch 16). MPS used batch 128. All three used an 8192-spectrum window.
 The RTX 3090 used batch 2048, PyTorch attention and CUDA DP.
+
+The RTX 4090 and EPYC 9554 runs used the same 626 HLA-I HDF5 files
+(24,086,979 MS2 spectra). Each value is the median of the per-file rates,
+including reads and two-column CSV output, with pGlyco scoring disabled.
+The RTX 4090 used batch 1024. The EPYC 9554 used 12 processes with
+8 threads each, batch 16 and an 8192-spectrum window.

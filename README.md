@@ -10,28 +10,42 @@ FoxNovo integrates a dual-token m/z representation, a non-autoregressive transfo
 
 ### Create a conda environment
 
-FoxNovo requires Python 3.11. We recommend installing FoxNovo in a dedicated conda environment:
+FoxNovo requires Python 3.11 or later. We recommend a dedicated conda environment with Python 3.11.
 
 ```bash
 conda create -n foxnovo_env python=3.11
 conda activate foxnovo_env
 ```
 
-We recommend running FoxNovo on a GPU. Install PyTorch first using the command that matches your CUDA environment. To check your CUDA version:
+### Install PyTorch
+
+Choose one installation method for your hardware.
+
+**NVIDIA GPU on Windows or Linux**
+
+Check the CUDA version supported by your driver.
 
 ```bash
 nvidia-smi
 ```
 
-Then choose the corresponding PyTorch command from the official selector: https://pytorch.org/get-started/locally/
+Use the [PyTorch installation selector](https://pytorch.org/get-started/locally/) to choose a compatible CUDA build.
 
-Example for a CUDA 12.1 PyTorch build:
+**CPU on Windows or Linux**
 
 ```bash
-pip install torch --index-url https://download.pytorch.org/whl/cu121
+pip install torch --index-url https://download.pytorch.org/whl/cpu
 ```
 
-Then install FoxNovo:
+**macOS (Apple MPS or CPU)**
+
+```bash
+pip install torch
+```
+
+### Install FoxNovo
+
+Run the following command from the repository root.
 
 ```bash
 pip install -e .
@@ -43,8 +57,8 @@ pip install -e .
 
 Training expects HDF5 inputs. Prediction defaults to HDF5-only behavior unless you explicitly set `--data-format`.
 
-- Training expects folders containing annotated `.hdf5` files with peptide/PSM information.
-- Prediction without `--data-format` expects existing `.hdf` / `.hdf5` inputs.
+- Training expects folders containing annotated `.hdf5` files with peptide labels in `psm/psm_df`.
+- Prediction reads `ms_data/spectrum_df` and `ms_data/peak_df` from `.hdf` or `.hdf5` files. It selects MS2 spectra with precursor charges from 1 to 5 and does not require PSM annotations.
 - Prediction can also convert `.mgf`, `.mzML`, or Thermo `.raw` inputs when `--data-format` is set explicitly.
 
 ## Model Checkpoint
@@ -195,7 +209,12 @@ To train from Python, call `train` separately.
 from foxnovo.api import train
 
 if __name__ == "__main__":
-    train(train_folder="/path/to/train_hdf5", val_folder="/path/to/val_hdf5", config_path="config.yaml")
+    train(
+        train_folder="/path/to/train_hdf5",
+        val_folder="/path/to/val_hdf5",
+        model_save_path="/path/to/output/model.ckpt",
+        config_path="config.yaml",
+    )
 ```
 
 ## Output
@@ -256,7 +275,7 @@ For each MS2 spectrum, multiple candidate peptide sequences may be generated usi
 
 ## CPU/GPU Note
 
-In our large-scale benchmark using HDF5 files in the native input format expected by FoxNovo, inference throughput exceeded ~4,600 spectra/s on a single NVIDIA RTX 4090 and 520 spectra/s on an AMD EPYC 9554 64-Core Processor platform.
+Across 626 HLA-I HDF5 files, median per-file throughput was about **4,600 spectra/s** on a single NVIDIA RTX 4090 and **700 spectra/s** on an AMD EPYC 9554. Both runs skipped pGlyco scoring. See [benchmark settings and other devices](ACCELERATION.md#hla-inference-throughput).
 
 ## Citation
 
