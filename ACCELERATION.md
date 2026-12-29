@@ -43,8 +43,7 @@ keep the YAML value or the built-in default.
 from foxnovo.api import predict
 
 if __name__ == "__main__":
-    predict("sample.hdf5", "output", "model.ckpt", device="cpu",
-            cpu_process=8, cpu_threads=3, eval_batch_size=64, peak_bucket_size=2048)
+    predict("sample.hdf5", "output", "model.ckpt", device="cpu")
 ```
 
 Use `auto` or a positive integer for CPU processes, threads and batch size.
@@ -52,19 +51,24 @@ Explicit numbers override the heuristic. For prediction, `auto` uses 256 spectra
 batch on CUDA and 128 on MPS. It does not probe free memory or retry with a
 smaller batch after an out-of-memory error. CPU sizing uses logical CPU count,
 process affinity when available, and the Linux cgroup v2 quota when present.
-With all three set to auto, allow one worker per six logical CPUs with at
-least one worker and up to three threads each. CPU batches have 32 spectra
-on up to four logical CPUs and 64 otherwise. Training validation retains
-its default batch size of 256. Inspect the resolved values on `runner.config`.
+With automatic CPU settings, native Apple Silicon prediction uses one
+single-threaded worker per core, capped at eight workers. Reduce
+`cpu_process` if memory is limited. Other CPUs use one worker per six
+logical CPUs, with at least one worker, at most eight workers and up to
+three threads each. CPU batches have 32 spectra on up to four logical
+CPUs and 64 otherwise. Training validation retains its default batch
+size of 256. Inspect the resolved values on `runner.config`.
 
 CPU multiprocessing needs an importable main script with the entry guard above.
 For interactive notebooks use `cpu_process=1`. Spawned CPU workers default to
 one active OpenMP level, a thread limit of `cpu_threads` and passive waiting.
 Explicit OpenMP environment settings take precedence.
 
-CPU and MPS prediction group spectra with similar filtered peak counts within
-each window to reduce padding. This preserves the peak limit and batch size
-but can change row order. Compare by `spec_idx` and `nar_dp_top`. Set
+CPU and MPS sort each window of spectra by filtered peak count before
+forming batches. Grouping similar lengths reduces padding. For large files,
+try `--peak-bucket-size 8192`. Larger windows buffer more spectra and delay
+the first batch. The peak limit and batch size stay the same, but output
+order can change. Compare by `spec_idx` and `nar_dp_top`. Set
 `peak_bucket_size: 0` to disable grouping. The legacy `cpu_bucket_size`
 option still controls CPU prediction only. CUDA ignores both settings.
 MPS uses FP32 with nested tensors disabled only on the prediction encoder.
@@ -83,12 +87,19 @@ are propagated. No per-batch synchronization is added for error detection.
 
 ## HLA inference throughput
 
-| Platform | Median spectra/s |
-| --- | ---: |
-| Windows · Intel Core i9-14900K | ~150 |
-| Windows · RTX 3090 (CUDA) | ~1,600 |
-| macOS · M4 Pro CPU | ~320 |
-| macOS · M4 Pro GPU (MPS) | ~540 |
-| RTX 4090 (CUDA) | ~4,600 |
+Use these tested settings as starting points for high-throughput prediction
+on similar hardware. For automatic defaults, see [Prediction controls](#prediction-controls).
 
-The above results come from limit tests on small-batch samples, with inputs in HDF format.
+| Platform | Median spectra/s | CPU processes × threads per process | Batch size | Peak bucket size | HDF5 files |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 (CUDA) | ~4,600 | — | 1024 | Off | 626 |
+| Linux · AMD EPYC 9554 | ~700 | 12 × 8 | 16 | 8192 | 626 |
+| Windows · RTX 3090 (CUDA) | ~1,600 | — | 2048 | Off | 6 |
+| Windows · Intel Core i9-14900K | ~150 | 8 × 4 | 8 | 8192 | 6 |
+| macOS · M4 Pro GPU (MPS) | ~540 | — | 128 | 8192 | 6 |
+| macOS · M4 Pro CPU | ~320 | 12 × 1 | 16 | 8192 | 6 |
+
+
+The RTX 4090 and EPYC 9554 processed the same 626 HLA-I hdf5 files
+(24,086,979 MS2 spectra). The other four platforms used a separate set
+of six local HLA-I hdf5 files.

@@ -173,7 +173,7 @@ class DeNovoAPI:
         from foxnovo.model.config import setup_runtime
         from foxnovo.model.denovo import ModelRunner
 
-        setup_runtime(self.config)
+        setup_runtime(self.config, training=True)
         runner = ModelRunner(self.config.config, self.model_weights)  # noqa: F811
         runner.train(train_folder, val_folder)
         logger.info("=" * 70)
