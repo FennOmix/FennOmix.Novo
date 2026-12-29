@@ -275,7 +275,7 @@ For each MS2 spectrum, multiple candidate peptide sequences may be generated usi
 
 ## CPU/GPU Note
 
-Across 626 HLA-I HDF5 files, median per-file throughput was about **4,600 spectra/s** on a single NVIDIA RTX 4090 and **700 spectra/s** on an AMD EPYC 9554. Both runs skipped pGlyco scoring. See [benchmark settings and other devices](ACCELERATION.md#hla-inference-throughput).
+Across 626 HLA-I HDF5 files, median per-file throughput was about **4,600 spectra/s** on a single NVIDIA RTX 4090 and **700 spectra/s** on an AMD EPYC 9554. See [benchmark settings and other devices](ACCELERATION.md#hla-inference-throughput).
 
 ## Citation
 
