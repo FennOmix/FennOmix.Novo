@@ -58,7 +58,7 @@ pip install -e .
 Training expects HDF5 inputs. Prediction defaults to HDF5-only behavior unless you explicitly set `--data-format`.
 
 - Training expects folders containing annotated `.hdf5` files with peptide labels in `psm/psm_df`.
-- Prediction reads `ms_data/spectrum_df` and `ms_data/peak_df` from `.hdf` or `.hdf5` files. It selects MS2 spectra with precursor charges from 1 to 5 and does not require PSM annotations.
+- Prediction reads `ms_data/spectrum_df` and `ms_data/peak_df` from `.hdf` or `.hdf5` files.
 - Prediction can also convert `.mgf`, `.mzML`, or Thermo `.raw` inputs when `--data-format` is set explicitly.
 
 ## Model Checkpoint
