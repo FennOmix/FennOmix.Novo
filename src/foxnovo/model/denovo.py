@@ -15,7 +15,7 @@ from tqdm import tqdm
 from foxnovo.data_set import hdf_dataloader
 from foxnovo.io.prediction_inputs import (
     collect_prediction_source_files,
-    prepare_single_prediction_hdf,
+    iter_prediction_hdfs,
 )
 from foxnovo.model.checkpoint import load_model_weight
 from foxnovo.model.config import ModelConfig, load_config, setup_runtime
@@ -258,19 +258,11 @@ class ModelRunner:
         source_files = [Path(path) for path in input_files]
         total_files = len(source_files)
 
-        for file_index, source_file in enumerate(source_files, start=1):
+        count = sum(p.suffix.lower() not in {".hdf", ".hdf5"} for p in source_files)
+        workers, budget = self.config.conversion_limits(count)
+        prepared = iter_prediction_hdfs(source_files, output_folder, data_format, workers, budget)
+        for file_index, source_file, hdf5_path in prepared:
             try:
-                logger.info(
-                    "Preparing prediction input %s/%s: %s",
-                    file_index,
-                    total_files,
-                    source_file,
-                )
-                hdf5_path = prepare_single_prediction_hdf(
-                    source_file,
-                    output_folder,
-                    data_format=data_format,
-                )
                 logger.info("Processing file %s/%s: %s", file_index, total_files, hdf5_path.name)
                 df = self.predict_one_file(str(hdf5_path))
                 if output_folder:
