@@ -8,7 +8,6 @@ use_varlen_flash_attn: true
 use_cuda_dp: true
 cpu_threads: auto
 cpu_process: auto
-convert_process: auto
 peak_bucket_size: auto
 
 # Data preprocessing

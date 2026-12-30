@@ -166,7 +166,7 @@ foxnovo predict \
 
 FoxNovo can convert upcoming files while predicting the current one. It reuses
 valid HDF files in `<output_folder>/_foxnovo_hdf_cache/` when the input is
-unchanged. Use `--convert-process 1` for serial conversion. See
+unchanged. See
 [input conversion](ACCELERATION.md#input-conversion) for details.
 Thermo RAW requires AlphaRaw and its Python/.NET reader support.
 
