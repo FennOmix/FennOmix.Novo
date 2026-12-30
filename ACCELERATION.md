@@ -35,6 +35,7 @@ keep the YAML value or the built-in default.
 | use_varlen_flash_attn | --varlen-flash-attn / --no-varlen-flash-attn | true |
 | use_cuda_dp | --cuda-dp / --no-cuda-dp | true |
 | cpu_process | --cpu-process | auto (up to 8) |
+| convert_process | --convert-process | auto (about 30% of available logical CPUs, subject to the limits below) |
 | cpu_threads | --cpu-threads | auto (up to 3 per worker) |
 | eval_batch_size | --eval-batch-size | auto (CPU 32 or 64, CUDA 256, MPS 128) |
 | peak_bucket_size | --peak-bucket-size | auto (2048 spectra on CPU/MPS, off on CUDA) |
@@ -84,6 +85,25 @@ kernel error, the model logs a warning, disables both packed attention paths
 and retries the same batch once using PyTorch. CUDA DP remains independent.
 Out-of-memory errors and fatal CUDA faults such as illegal memory access
 are propagated. No per-batch synchronization is added for error detection.
+
+## Input conversion
+
+For folders of MGF, mzML or Thermo RAW files, FoxNovo can prepare the next
+files while predicting one file at a time in input order. HDF inputs bypass
+conversion. Automatic sizing rounds 30% of the available logical CPUs down
+to a minimum of one. It caps background workers at four on CUDA, two on
+MPS and one on CPU. This budget applies only to conversion. Total CPU
+usage also depends on prediction, scoring and the reader.
+
+Set `--convert-process 1` to run serially or specify a higher worker limit.
+A single Thermo RAW file can use up to ten processes within the automatic
+budget. For parallel file conversion, each Thermo reader runs in one process.
+Use the Python main guard for multiprocessing.
+
+FoxNovo checks the source path, size, modification time and conversion
+schema version before reusing a cached HDF. It validates new files before
+replacing existing ones. To force conversion, remove the corresponding
+file from `_foxnovo_hdf_cache` in the output folder.
 
 ## HLA inference throughput
 

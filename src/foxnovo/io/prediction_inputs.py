@@ -1,13 +1,22 @@
 from __future__ import annotations
 
+import json
 import logging
+import multiprocessing as mp
 import re
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
+import h5py
 import numpy as np
 import pandas as pd
 from alphabase.io.hdf import HDF_File
+
+import __main__
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +114,7 @@ def _collect_files_from_path(input_path: Path, data_format: str) -> list[Path]:
     return files
 
 
-def _get_alpharaw_reader(data_format: str) -> Any:
+def _get_alpharaw_reader(data_format: str, raw_processes: int = 1) -> Any:
     """
     Get an AlphaRaw reader for the requested non-HDF format.
 
@@ -122,12 +131,11 @@ def _get_alpharaw_reader(data_format: str) -> Any:
     alpharaw.register_all_readers()
 
     if data_format == "raw":
-        return ms_reader_provider.get_reader("thermo", dda=True)
+        return ms_reader_provider.get_reader("thermo", dda=True, process_count=raw_processes)
 
     if data_format not in _READER_TYPES:
         raise ValueError(
-            f"Cannot convert data_format='{data_format}' to HDF. "
-            "Expected one of: raw, mzml, mgf."
+            f"Cannot convert data_format='{data_format}' to HDF. Expected one of: raw, mzml, mgf."
         )
 
     return ms_reader_provider.get_reader(_READER_TYPES[data_format])
@@ -221,6 +229,11 @@ def _explode_paired_precursor_fields(  # noqa: C901
     """
     if first_col not in df.columns or second_col not in df.columns:
         return df
+
+    # Numeric tables have one precursor per row. Preserve the common dtype
+    # used by iterrows without copying every spectrum into a separate Series.
+    if all(pd.api.types.is_numeric_dtype(dtype) for dtype in df.dtypes):
+        return pd.DataFrame(df.to_numpy(), columns=df.columns)
 
     rows: list[pd.Series] = []
 
@@ -566,13 +579,16 @@ def convert_to_prediction_hdf(
     input_file: str | Path,
     output_hdf: str | Path,
     data_format: str,
+    *,
+    raw_processes: int = 1,
 ) -> Path:
     """Convert RAW/mzML/MGF input into an AlphaRaw HDF file for prediction."""
     input_file = Path(input_file)
     output_hdf = Path(output_hdf)
     output_hdf.parent.mkdir(parents=True, exist_ok=True)
 
-    reader = _get_alpharaw_reader(data_format)
+    signature = _source_signature(input_file, data_format)
+    reader = _get_alpharaw_reader(data_format, raw_processes)
 
     if reader is None:
         raise RuntimeError(
@@ -593,13 +609,17 @@ def convert_to_prediction_hdf(
     _ensure_charge_column(spectrum_df)
     _validate_prediction_schema(spectrum_df, str(input_file))
 
-    if output_hdf.exists():
-        output_hdf.unlink()
-
-    with pd.option_context("mode.copy_on_write", False):
-        reader.save_hdf(str(output_hdf))
-
-    validate_prediction_hdf(output_hdf)
+    # Publish the data and its provenance together, only after a successful write.
+    with TemporaryDirectory(dir=output_hdf.parent) as tmp:
+        staged = Path(tmp) / output_hdf.name
+        with pd.option_context("mode.copy_on_write", False):
+            reader.save_hdf(str(staged))
+        validate_prediction_hdf(staged)
+        if signature != _source_signature(input_file, data_format):
+            raise RuntimeError(f"Input changed during conversion: {input_file}")
+        with h5py.File(staged, "r+") as hdf:
+            hdf.attrs["foxnovo_source"] = signature
+        staged.replace(output_hdf)
 
     logger.info("Converted %s to cached HDF %s", input_file.name, output_hdf)
 
@@ -615,10 +635,36 @@ def collect_prediction_source_files(
     return _collect_files_from_path(Path(predict_path), normalized_format)
 
 
+def _source_signature(path: Path, fmt: str) -> str:
+    # Bump the schema version when conversion semantics change.
+    stat = path.stat()
+    return json.dumps([1, fmt, str(path.resolve()), stat.st_size, stat.st_mtime_ns])
+
+
+def _cache_path(source: Path, output: Path) -> Path:
+    return output / "_foxnovo_hdf_cache" / f"{source.name}.hdf"
+
+
+def _cache_matches(source: Path, cache: Path, fmt: str) -> bool:
+    if not cache.is_file():
+        return False
+    try:
+        with h5py.File(cache, "r") as hdf:
+            return (
+                hdf.attrs.get("foxnovo_source") == _source_signature(source, fmt)
+                and "ms_data/peak_df/mz" in hdf
+                and "ms_data/peak_df/intensity" in hdf
+            )
+    except (OSError, ValueError):
+        return False
+
+
 def prepare_single_prediction_hdf(
     input_file: str | Path,
     output_folder: str | Path,
     data_format: str = "hdf5",
+    *,
+    raw_processes: int = 1,
 ) -> Path:
     """Validate or convert one prediction input into an HDF file."""
     normalized_format = normalize_data_format(data_format)
@@ -632,13 +678,73 @@ def prepare_single_prediction_hdf(
     if source_format == "hdf5":
         return validate_prediction_hdf(input_file)
 
-    cache_dir = output_folder / "_foxnovo_hdf_cache"
-    cached_hdf = cache_dir / f"{input_file.name}.hdf"
+    cached_hdf = _cache_path(input_file, output_folder)
+    if _cache_matches(input_file, cached_hdf, source_format):
+        try:
+            return validate_prediction_hdf(cached_hdf)
+        except ValueError:
+            logger.warning("Rebuilding invalid cache %s", cached_hdf)
     return convert_to_prediction_hdf(
         input_file=input_file,
         output_hdf=cached_hdf,
         data_format=source_format,
+        raw_processes=raw_processes,
     )
+
+
+def _conversion_jobs(sources: list[Path], output: Path, fmt: str, workers: int):
+    """Bound prefetch to one file per worker and keep cached inputs in the parent."""
+    executor = (
+        ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"))
+        if workers
+        else nullcontext()
+    )
+    pending = {}
+    with executor as pool:
+        for i in range(len(sources) + workers):
+            if pool is not None and i < len(sources):
+                path = sources[i]
+                kind = _infer_format_from_suffix(path) if fmt == "auto" else fmt
+                if kind != "hdf5" and not _cache_matches(path, _cache_path(path, output), kind):
+                    try:
+                        # Disable the Thermo reader's own pool inside a file worker.
+                        pending[i] = pool.submit(
+                            prepare_single_prediction_hdf, path, output, kind, raw_processes=1
+                        )
+                    except BrokenProcessPool:
+                        logger.warning("Conversion pool failed. Continuing serially.")
+                        pool = None
+                        pending.clear()
+            if i >= workers:
+                yield pending.pop(i - workers, None)
+
+
+def iter_prediction_hdfs(
+    sources: list[Path],
+    output_folder: str | Path,
+    data_format: str,
+    workers: int,
+    raw_processes: int,
+):
+    """Yield successful conversions in input order. A bad file does not stop the batch."""
+    if mp.current_process().daemon or getattr(__main__, "__file__", None) in (None, "<stdin>"):
+        workers, raw_processes = 0, 1
+    fmt = normalize_data_format(data_format)
+    output = Path(output_folder)
+    jobs = _conversion_jobs(sources, output, fmt, workers)
+    for i, (source, job) in enumerate(zip(sources, jobs, strict=True), 1):
+        logger.info("Preparing prediction input %d/%d: %s", i, len(sources), source)
+        try:
+            if job is not None:
+                try:
+                    yield i, source, job.result()
+                    continue
+                except BrokenProcessPool:
+                    logger.warning("Retrying %s outside the conversion pool", source)
+            path = prepare_single_prediction_hdf(source, output, fmt, raw_processes=raw_processes)
+            yield i, source, path
+        except Exception:
+            logger.exception("Skipping input %s after preparation failed", source)
 
 
 def prepare_prediction_hdf_files(

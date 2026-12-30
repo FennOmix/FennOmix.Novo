@@ -164,7 +164,11 @@ foxnovo predict \
   --output-folder /path/to/output_csv
 ```
 
-When conversion is needed, FoxNovo writes cached HDF files under `<output_folder>/_foxnovo_hdf_cache/`. Thermo RAW support depends on AlphaRaw and its Python/.NET reader support in your local environment.
+FoxNovo can convert upcoming files while predicting the current one. It reuses
+valid HDF files in `<output_folder>/_foxnovo_hdf_cache/` when the input is
+unchanged. Use `--convert-process 1` for serial conversion. See
+[input conversion](ACCELERATION.md#input-conversion) for details.
+Thermo RAW requires AlphaRaw and its Python/.NET reader support.
 
 ## Configuration
 

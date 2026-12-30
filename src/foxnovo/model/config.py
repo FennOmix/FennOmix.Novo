@@ -121,9 +121,25 @@ class ModelConfig:
     cpu_bucket_size: int | None = None  # Legacy CPU-only override
     fragmentation_type: str = "HCD"
     peak_bucket_size: int | str = "auto"
+    convert_process: int | str = "auto"
 
     def __post_init__(self):
         self.fragmentation_type = normalize_fragmentation_type(self.fragmentation_type)
+
+    def conversion_limits(self, file_count: int) -> tuple[int, int]:
+        """Return file workers and the standalone Thermo reader's process budget."""
+        if not file_count or self.convert_process == 1:
+            return 0, 1
+        auto = self.convert_process == "auto"
+        # Keep the standalone Thermo reader within its usual ten-process limit.
+        budget = min(10, max(1, _cpu_budget() * 3 // 10)) if auto else int(self.convert_process)
+        if file_count == 1:
+            return 0, budget
+        workers = min(budget, file_count)
+        if auto:
+            cap = {"cpu": 1, "mps": 2, "cuda": 4}
+            workers = min(workers, cap.get(torch.device(self.device).type, 1))
+        return workers, budget
 
     def _peak_window(self, device_type: str) -> int:
         if self.cpu_bucket_size is not None and (
@@ -142,7 +158,7 @@ class ModelConfig:
 
     def resolved(self, *, training: bool = False) -> "ModelConfig":
         """Resolve per-call defaults without changing the reusable configuration."""
-        for name in ("cpu_process", "cpu_threads", "eval_batch_size"):
+        for name in ("cpu_process", "cpu_threads", "eval_batch_size", "convert_process"):
             value = getattr(self, name)
             if value != "auto" and (type(value) is not int or value < 1):
                 raise ValueError(f"{name} must be 'auto' or a positive integer")

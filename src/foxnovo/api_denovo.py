@@ -196,6 +196,7 @@ class DeNovoAPI:
         cpu_bucket_size: int | None = None,
         peak_bucket_size: int | str | None = None,
         eval_batch_size: int | str | None = None,
+        convert_process: int | str | None = None,
     ) -> None:
         """
             Run prediction on MS/MS spectra using the DeNovo model.
@@ -212,6 +213,7 @@ class DeNovoAPI:
                 data_format (str): Input format. Default: "hdf5".
                 fragmentation_type: HCD or EThcD for this call only.
                 peak_bucket_size: CPU/MPS sorting window in spectra. Zero disables sorting.
+                convert_process: Conversion process budget. Use 1 for serial conversion.
             Returns:
                 None
             Raises:
@@ -261,6 +263,7 @@ class DeNovoAPI:
             "cpu_bucket_size": cpu_bucket_size,
             "peak_bucket_size": peak_bucket_size,
             "eval_batch_size": eval_batch_size,
+            "convert_process": convert_process,
         }
         overrides = {k: v for k, v in options.items() if v is not None}
         if peak_bucket_size is not None:
@@ -322,6 +325,7 @@ def predict(
     cpu_bucket_size: int | None = None,
     peak_bucket_size: int | str | None = None,
     eval_batch_size: int | str | None = None,
+    convert_process: int | str | None = None,
 ) -> None:
     """
     Quick function to run prediction without creating an API instance.
@@ -352,6 +356,7 @@ def predict(
         cpu_bucket_size=cpu_bucket_size,
         peak_bucket_size=peak_bucket_size,
         eval_batch_size=eval_batch_size,
+        convert_process=convert_process,
     )
 
 
@@ -440,6 +445,11 @@ def create_parser() -> argparse.ArgumentParser:
         "--cuda-dp", dest="use_cuda_dp", action=argparse.BooleanOptionalAction
     )
     predict_parser.add_argument("--cpu-process", type=_auto_or_int)
+    predict_parser.add_argument(
+        "--convert-process",
+        type=_auto_or_int,
+        help="Input conversion processes (auto, 1 for serial)",
+    )
     predict_parser.add_argument("--cpu-threads", type=_auto_or_int)
     predict_parser.add_argument(
         "--peak-bucket-size",
@@ -526,6 +536,7 @@ def cli_predict(args: argparse.Namespace) -> int:
             cpu_bucket_size=args.cpu_bucket_size,
             peak_bucket_size=args.peak_bucket_size,
             eval_batch_size=args.eval_batch_size,
+            convert_process=args.convert_process,
         )
         return 0
     except FileNotFoundError as e:
