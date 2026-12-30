@@ -91,9 +91,8 @@ are propagated. No per-batch synchronization is added for error detection.
 For folders of MGF, mzML or Thermo RAW files, FoxNovo can prepare the next
 files while predicting one file at a time in input order. HDF inputs bypass
 conversion. Automatic sizing rounds 30% of the available logical CPUs down
-to a minimum of one. It caps background workers at four on CUDA, two on
-MPS and one on CPU. This budget applies only to conversion. Total CPU
-usage also depends on prediction, scoring and the reader.
+to a minimum of one. HDF conversion always runs on the CPU. During inference,
+FoxNovo uses up to four background conversion processes for CUDA, two for MPS, and one for CPU.
 
 Set `--convert-process 1` to run serially or specify a higher worker limit.
 A single Thermo RAW file can use up to ten processes within the automatic
